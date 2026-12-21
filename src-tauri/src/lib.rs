@@ -5,7 +5,7 @@
 use organizer_core::cleanup::{CleanupCategory, DupGroup, TrashReport};
 use organizer_core::cluster::{EventSuggestion, PlaceSuggestion};
 use organizer_core::db::FolderInfo;
-use organizer_core::export::ExportOptions;
+use organizer_core::compress::{CompressOptions, OriginalsInfo};
 use organizer_core::job::{CancelFlag, Progress};
 use organizer_core::labels::LabelPatch;
 use organizer_core::scan::ScanOptions;
@@ -139,9 +139,13 @@ where
 #[tauri::command]
 fn start_scan(app: AppHandle, root_id: Option<i64>, options: Option<ScanOptions>) -> Res<()> {
     let opts = options.unwrap_or_default();
-    spawn_job(app, "scan", move |cat, cancel, progress| match root_id {
-        Some(id) => Ok(vec![(id, organizer_core::scan::scan_root(cat, id, &opts, cancel, progress)?)]),
-        None => organizer_core::scan::scan_all(cat, &opts, cancel, progress),
+    spawn_job(app, "scan", move |cat, cancel, progress| {
+        let r = match root_id {
+            Some(id) => vec![(id, organizer_core::scan::scan_root(cat, id, &opts, cancel, progress)?)],
+            None => organizer_core::scan::scan_all(cat, &opts, cancel, progress)?,
+        };
+        cat.write_libraries()?;
+        Ok(r)
     })
 }
 
@@ -327,25 +331,44 @@ fn apply_places(state: State<AppState>, radius_km: f64) -> Res<usize> {
     with_cat!(state, |c| c.apply_places_by_gps(radius_km))
 }
 
-// ---------------- export ----------------
+// ---------------- compression ----------------
 
 #[tauri::command]
-fn default_export_options(state: State<AppState>) -> Res<ExportOptions> {
-    let saved = with_cat!(state, |c| c.setting("export_options"))?;
+fn compress_options(state: State<AppState>) -> Res<CompressOptions> {
+    let saved = with_cat!(state, |c| c.setting("compress_options"))?;
     Ok(saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
 }
 
+/// (files, bytes) that a compression run with this query would look at.
 #[tauri::command]
-fn start_export(app: AppHandle, state: State<AppState>, options: ExportOptions) -> Res<()> {
-    with_cat!(state, |c| c.set_setting("export_options", &serde_json::to_string(&options).unwrap_or_default()))?;
-    allow_dir(&app, &options.dest);
-    spawn_job(app, "export", move |cat, cancel, progress| cat.export(&options, cancel, progress))
+fn compress_preview(state: State<AppState>, query: String) -> Res<(i64, i64)> {
+    with_cat!(state, |c| c.compress_preview(&query))
 }
 
-/// Rewrite library.json in the export folder (e.g. after more labelling).
 #[tauri::command]
-fn write_library(state: State<AppState>, dest: String) -> Res<usize> {
-    with_cat!(state, |c| c.write_library(&PathBuf::from(dest)))
+fn start_compress(app: AppHandle, state: State<AppState>, options: CompressOptions) -> Res<()> {
+    with_cat!(state, |c| c.set_setting("compress_options", &serde_json::to_string(&options).unwrap_or_default()))?;
+    spawn_job(app, "compress", move |cat, cancel, progress| {
+        let r = cat.compress(&options, cancel, progress)?;
+        cat.write_libraries()?;
+        Ok(r)
+    })
+}
+
+#[tauri::command]
+fn originals_info(state: State<AppState>) -> Res<OriginalsInfo> {
+    with_cat!(state, |c| c.originals_info())
+}
+
+#[tauri::command]
+fn delete_originals(state: State<AppState>) -> Res<OriginalsInfo> {
+    with_cat!(state, |c| c.delete_originals())
+}
+
+/// Rewrite library.json at the top of every library folder.
+#[tauri::command]
+fn write_library(state: State<AppState>) -> Res<usize> {
+    with_cat!(state, |c| c.write_libraries())
 }
 
 #[tauri::command]
@@ -382,15 +405,18 @@ pub fn run() {
             for r in cat.roots()? {
                 let _ = scope.allow_directory(&r.path, true);
             }
-            if let Ok(Some(o)) = cat.setting("export_options") {
-                if let Ok(o) = serde_json::from_str::<ExportOptions>(&o) {
-                    if !o.dest.is_empty() {
-                        let _ = scope.allow_directory(&o.dest, true);
+            app.manage(AppState { cat: Mutex::new(cat), data_dir, cancel: CancelFlag::new(), job: Mutex::new(None) });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // keep library.json in step with the labels when the app is closed
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if let Some(state) = window.try_state::<AppState>() {
+                    if let Ok(c) = state.cat.lock() {
+                        let _ = c.write_libraries();
                     }
                 }
             }
-            app.manage(AppState { cat: Mutex::new(cat), data_dir, cancel: CancelFlag::new(), job: Mutex::new(None) });
-            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_info, stats, roots, add_root, remove_root, start_scan, cancel_job,
@@ -398,7 +424,7 @@ pub fn run() {
             labels, ensure_label, update_label, delete_label, merge_labels, assign, unassign, assign_new, assign_query, assign_folder,
             cleanup_summary, cleanup_list, trash_category, exact_dupes, similar_groups, trash, restore, empty_trash,
             event_suggestions, name_event, place_suggestions, name_place, apply_places,
-            default_export_options, start_export, write_library, reveal, open_path
+            compress_options, compress_preview, start_compress, originals_info, delete_originals, write_library, reveal, open_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Drive Organizer");

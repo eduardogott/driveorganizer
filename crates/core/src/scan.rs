@@ -18,6 +18,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const TRASH_DIR: &str = ".organizer-trash";
+/// Originals replaced by compression wait here until you delete them.
+pub const ORIGINALS_DIR: &str = ".organizer-originals";
+/// Marker in the names of half-written compression outputs.
+pub const TMP_MARK: &str = ".organizer-tmp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanOptions {
@@ -81,7 +85,7 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
     // ---- 1. walk ----
     let mut existing: HashMap<String, (i64, i64, bool)> = HashMap::new(); // rel -> (size, mtime, has_thumb)
     {
-        let mut st = cat.conn.prepare("SELECT rel_path, size, mtime, thumb IS NOT NULL OR kind NOT IN ('image','raw','video') FROM files WHERE root_id=?1 AND status<>'trashed'")?;
+        let mut st = cat.conn.prepare("SELECT rel_path, size, mtime, thumb IS NOT NULL OR kind NOT IN ('image','raw','video') OR error IS NOT NULL OR size=0 FROM files WHERE root_id=?1 AND status<>'trashed'")?;
         let rows = st.query_map([root_id], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
         for r in rows {
             let (k, v) = r?;
@@ -94,7 +98,7 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
     let mut unchanged: Vec<String> = Vec::new();
     let walker = walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|e| {
         let n = e.file_name().to_string_lossy();
-        !(e.file_type().is_dir() && (n == TRASH_DIR || n == ".git" || n == "$RECYCLE.BIN" || n == "System Volume Information"))
+        !(e.file_type().is_dir() && (n == TRASH_DIR || n == ORIGINALS_DIR || n == ".git" || n == "$RECYCLE.BIN" || n == "System Volume Information"))
     });
     for entry in walker {
         if cancel.is_cancelled() {
@@ -113,6 +117,9 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
         let rel = rel_string(relp);
         let name = entry.file_name().to_string_lossy().to_string();
         let dir = relp.parent().map(rel_string).unwrap_or_default();
+        if name.contains(TMP_MARK) || (dir.is_empty() && (name == crate::library::LIBRARY_FILE || name.starts_with("library.json"))) {
+            continue;
+        }
         if is_takeout_sidecar(&name) {
             sidecars.entry(dir).or_default().add(&name, abs);
             report.sidecars += 1;

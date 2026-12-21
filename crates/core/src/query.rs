@@ -220,7 +220,7 @@ fn has_clause(what: &str) -> Result<String> {
         "thumb" | "thumbnail" => "f.thumb IS NOT NULL".into(),
         "error" | "errors" => "f.error IS NOT NULL".into(),
         "camera" => "f.camera IS NOT NULL".into(),
-        "export" | "exported" => "f.export_path IS NOT NULL".into(),
+        "compressed" => "f.compressed_at IS NOT NULL".into(),
         other => bail!("unknown has:{other} (try gps, date, people, place, event, tag, labels, notes, camera, error)"),
     })
 }
@@ -347,7 +347,8 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                         "media" => ors.push("f.kind IN ('image','raw','video')".into()),
                         "photo" | "image" => ors.push("f.kind IN ('image','raw')".into()),
                         "video" => ors.push("f.kind='video'".into()),
-                        "exported" => ors.push("f.export_path IS NOT NULL".into()),
+                        "compressed" => ors.push("f.compressed_at IS NOT NULL".into()),
+                        "uncompressed" => ors.push("(f.compressed_at IS NULL AND f.size>0 AND f.kind IN ('image','raw','video'))".into()),
                         "small" | "tiny" => ors.push("(f.width IS NOT NULL AND MAX(f.width,f.height)<400)".into()),
                         other => bail!("unknown is:{other}"),
                     }

@@ -2,7 +2,7 @@
 //! (e.g. the very first scan of 200 GB) or scripting.
 
 use anyhow::{bail, Result};
-use organizer_core::export::ExportOptions;
+use organizer_core::compress::CompressOptions;
 use organizer_core::job::{CancelFlag, Progress};
 use organizer_core::scan::ScanOptions;
 use organizer_core::{Catalog, LabelKind};
@@ -53,8 +53,10 @@ USAGE: organizer-cli [--data DIR] <command> [args]
   places [cell_km] [min]      suggested places from GPS clusters
   label <kind> <name> <query> label every result of a query (kind: person|place|event|tag)
   labels                      list labels
-  export <dest> [query]       build the compact organised copy (+ library.json)
-  library <dest>              rewrite <dest>/library.json without re-encoding
+  compress [query]            shrink photos/videos in place (default: all not yet compressed)
+  originals                   size of replaced originals waiting in .organizer-originals
+  delete-originals            delete them for good (the originals stay on Google Drive)
+  library                     rewrite library.json at the top of every library folder
 
 Data dir defaults to the app's (override with --data or ORGANIZER_DATA).";
 
@@ -93,6 +95,7 @@ fn main() -> Result<()> {
                 let id = cat.add_root(&PathBuf::from(f))?;
                 let r = organizer_core::scan::scan_root(&cat, id, &ScanOptions::default(), &cancel, &progress)?;
                 println!("{f}: {r:#?}");
+                cat.write_library(id)?;
             }
         }
         "rescan" => {
@@ -106,7 +109,7 @@ fn main() -> Result<()> {
             for k in &s.by_kind {
                 println!("  {:<9} {:>8}  {:>10}", k.kind, k.count, human(k.size));
             }
-            println!("media: {}  dated: {}  gps: {}  labelled: {}  exported: {}", s.media_files, s.with_date, s.with_gps, s.labelled, s.exported);
+            println!("media: {}  dated: {}  gps: {}  labelled: {}  compressed: {} (saved {})", s.media_files, s.with_date, s.with_gps, s.labelled, s.compressed, human(s.saved_bytes));
             println!("trash: {} files, {}", s.trashed_files, human(s.trashed_size));
         }
         "search" => {
@@ -158,24 +161,31 @@ fn main() -> Result<()> {
                 println!("{:>5} {:<7} {:<30} {:>6}", l.id, l.kind.as_str(), l.name, l.count);
             }
         }
-        "export" => {
-            let dest = rest.first().cloned().unwrap_or_default();
-            let mut o = ExportOptions { dest, ..Default::default() };
-            if rest.len() > 1 {
-                o.query = rest[1..].join(" ");
+        "compress" => {
+            let mut o = CompressOptions::default();
+            if !rest.is_empty() {
+                o.query = rest.join(" ");
             }
-            let r = cat.export(&o, &cancel, &progress)?;
+            let r = cat.compress(&o, &cancel, &progress)?;
             println!(
-                "{} files: {} compressed, {} copied, {} skipped, {} errors — {} → {}",
-                r.files, r.compressed, r.copied, r.skipped, r.errors.len(), human(r.bytes_in as i64), human(r.bytes_out as i64)
+                "{} files: {} replaced, {} left as they were, {} skipped, {} errors — {} → {}",
+                r.processed, r.replaced, r.kept, r.skipped, r.errors.len(), human(r.bytes_before as i64), human(r.bytes_after as i64)
             );
             for e in r.errors.iter().take(20) {
                 println!("  ! {e}");
             }
+            cat.write_libraries()?;
+        }
+        "originals" => {
+            let i = cat.originals_info()?;
+            println!("{} replaced originals, {}", i.files, human(i.bytes as i64));
+        }
+        "delete-originals" => {
+            let i = cat.delete_originals()?;
+            println!("deleted {} originals, freed {}", i.files, human(i.bytes as i64));
         }
         "library" => {
-            let dest = PathBuf::from(rest.first().cloned().unwrap_or_default());
-            println!("library.json: {} files", cat.write_library(&dest)?);
+            println!("library.json: {} files", cat.write_libraries()?);
         }
         "help" | "--help" | "-h" => println!("{HELP}"),
         other => bail!("unknown command {other}\n\n{HELP}"),

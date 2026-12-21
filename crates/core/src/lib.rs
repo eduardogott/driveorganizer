@@ -9,7 +9,7 @@
 pub mod cleanup;
 pub mod cluster;
 pub mod db;
-pub mod export;
+pub mod compress;
 pub mod fold;
 pub mod kind;
 pub mod labels;

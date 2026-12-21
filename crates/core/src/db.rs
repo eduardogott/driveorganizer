@@ -5,7 +5,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS files (
     favorite    INTEGER NOT NULL DEFAULT 0,
     notes       TEXT,
     thumb       TEXT,
-    export_path TEXT,
+    orig_hash   TEXT,
+    orig_size   INTEGER,
+    compressed_at INTEGER,
     error       TEXT,
     scanned_at  INTEGER NOT NULL,
     seen_scan   INTEGER NOT NULL DEFAULT 0,
@@ -114,8 +116,17 @@ impl Catalog {
             Ok(s.map(|s| fold(&s)))
         })?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version < SCHEMA_VERSION {
+        if version == 0 {
             conn.execute_batch(SCHEMA)?;
+        } else if version == 1 {
+            // v2: in-place compression replaced the separate export
+            conn.execute_batch(
+                "ALTER TABLE files ADD COLUMN orig_hash TEXT;
+                 ALTER TABLE files ADD COLUMN orig_size INTEGER;
+                 ALTER TABLE files ADD COLUMN compressed_at INTEGER;",
+            )?;
+        }
+        if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION}"))?;
         }
         Ok(Catalog { conn, db_path: db_path.to_path_buf(), thumbs_dir: thumbs_dir.to_path_buf() })
@@ -208,7 +219,7 @@ impl Catalog {
 
     pub fn file(&self, id: i64) -> Result<FileDetail> {
         let sql = format!(
-            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.export_path, f.error
+            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error
              FROM files f JOIN roots r ON r.id=f.root_id WHERE f.id=?1",
             Self::SUMMARY_COLS
         );
@@ -225,8 +236,9 @@ impl Catalog {
                 camera: r.get(22)?,
                 orientation: r.get(23)?,
                 notes: r.get(24)?,
-                export_path: r.get(25)?,
-                error: r.get(26)?,
+                orig_size: r.get(25)?,
+                compressed_at: r.get(26)?,
+                error: r.get(27)?,
                 labels: vec![],
                 duplicates: vec![],
             })
@@ -294,7 +306,8 @@ impl Catalog {
             with_gps: one(&format!("SELECT COUNT(*) FROM files WHERE {media} AND lat IS NOT NULL"))?,
             labelled: one(&format!("SELECT COUNT(*) FROM files WHERE {media} AND id IN (SELECT file_id FROM file_labels)"))?,
             media_files: one(&format!("SELECT COUNT(*) FROM files WHERE {media}"))?,
-            exported: one(&format!("SELECT COUNT(*) FROM files WHERE {media} AND export_path IS NOT NULL"))?,
+            compressed: one(&format!("SELECT COUNT(*) FROM files WHERE {media} AND compressed_at IS NOT NULL"))?,
+            saved_bytes: one(&format!("SELECT COALESCE(SUM(orig_size - size),0) FROM files WHERE {media} AND compressed_at IS NOT NULL"))?,
             labels,
         })
     }

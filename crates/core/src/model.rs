@@ -43,7 +43,9 @@ pub struct FileDetail {
     pub camera: Option<String>,
     pub orientation: Option<i64>,
     pub notes: Option<String>,
-    pub export_path: Option<String>,
+    /// Size before compression (None = never compressed).
+    pub orig_size: Option<i64>,
+    pub compressed_at: Option<i64>,
     pub error: Option<String>,
     pub labels: Vec<Label>,
     /// Other files with exactly the same bytes.
@@ -108,7 +110,9 @@ pub struct Stats {
     pub with_gps: i64,
     pub labelled: i64,
     pub media_files: i64,
-    pub exported: i64,
+    /// Media files already processed by "Compress" (whether or not they shrank).
+    pub compressed: i64,
+    pub saved_bytes: i64,
     pub labels: Vec<(String, i64)>,
 }
 

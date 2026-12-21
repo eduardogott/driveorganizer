@@ -261,7 +261,7 @@ async function renderDetail() {
   if (!ids.length) {
     el.innerHTML = `<p class="muted">Select a photo to see its details. Select several (Shift/Ctrl-click, or “Select all results”) to label them together.</p>
       <div class="section"><h4>Workflow</h4><ol class="small muted" style="padding-left:18px">
-      <li>Import &amp; scan your Takeout folder</li><li>Clean up junk &amp; duplicates</li><li>Organize: folders → events → places → people</li><li>Search here, then Compact export</li></ol></div>`;
+      <li>Import &amp; scan your Takeout folder</li><li>Clean up junk &amp; duplicates</li><li>Compress (in place)</li><li>Organize: folders → events → places → people</li><li>Search and enjoy</li></ol></div>`;
     return;
   }
   if (ids.length > 1) { renderBulk(el, ids); return; }
@@ -282,7 +282,7 @@ async function renderDetail() {
       ${d.camera ? `<dt>Camera</dt><dd>${esc(d.camera)}</dd>` : ""}
       ${d.lat != null ? `<dt>GPS</dt><dd><a href="#" id="d-near">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</a></dd>` : ""}
       <dt>Path</dt><dd><a href="#" id="d-path" title="Show this folder">${esc(d.rel_path)}</a><br><button class="ghost small" id="d-open" title="Open with the default app">Open</button> <button class="ghost small" id="d-reveal" title="Show in file manager">Show in folder</button></dd>
-      ${d.export_path ? `<dt>Export</dt><dd>${esc(d.export_path)}</dd>` : ""}
+      ${d.compressed_at && d.orig_size !== d.size ? `<dt>Compressed</dt><dd>${bytes(d.orig_size)} → ${bytes(d.size)}</dd>` : ""}
       ${d.error ? `<dt>Error</dt><dd style="color:var(--danger)">${esc(d.error)}</dd>` : ""}
     </dl>
     <div class="section"><h4>Labels</h4>
@@ -454,7 +454,7 @@ views.import = async () => {
     card(pct(s.labelled, s.media_files), "organised (≥1 label)", num(s.labelled)),
     card(num(s.trashed_files), "in trash", bytes(s.trashed_size)),
     card(s.labels.map(([k, n]) => `${n}`).join(" / ") || "0", "labels", s.labels.map(([k, n]) => `${KIND_NAMES[k] || k}: ${n}`).join(" · ")),
-    card(num(s.exported), "exported"),
+    card(bytes(s.saved_bytes), "saved by compressing", `${num(s.compressed)} of ${num(s.media_files)} files processed`),
   ].join("") + `<div class="card" style="grid-column:1/-1"><div class="title">By type</div><table class="table">${s.by_kind.map((k) => `<tr><td>${k.kind}</td><td class="num">${num(k.count)}</td><td class="num">${bytes(k.size)}</td></tr>`).join("")}</table></div>`;
   $("#env-warn").innerHTML = (!info.ffmpeg || !info.ffprobe)
     ? `<div class="warnbox"><b>ffmpeg not found.</b> Photos work without it, but video thumbnails/dates, HEIC previews and video compression need <code>ffmpeg</code> and <code>ffprobe</code> on your PATH (Windows: <code>winget install ffmpeg</code> · macOS: <code>brew install ffmpeg</code> · Linux: your package manager). Restart the app afterwards.</div>` : "";
@@ -494,13 +494,13 @@ T.event.listen("job-finished", ({ payload }) => {
     refreshLabels(); refreshNavStats();
     if ($("#view-import").classList.contains("active")) views.import();
     runSearch();
-  } else if (payload.job === "export") {
+  } else if (payload.job === "compress") {
     const r = payload.result;
-    $("#export-report").innerHTML = `<div class="card"><div class="title">Export ${r.cancelled ? "cancelled" : "finished"}</div>
-      <p>${num(r.files)} files written (${num(r.compressed)} compressed, ${num(r.copied)} copied as-is), ${num(r.skipped)} skipped.<br>
-      ${bytes(r.bytes_in)} → <b>${bytes(r.bytes_out)}</b> (${r.bytes_in ? Math.round(100 - (r.bytes_out / r.bytes_in) * 100) : 0}% smaller)</p>
-      ${r.errors.length ? `<details><summary>${r.errors.length} errors</summary><pre class="small">${esc(r.errors.join("\n"))}</pre></details>` : ""}</div>`;
-    toast("Export finished"); refreshNavStats();
+    $("#compress-report").innerHTML = `<div class="card"><div class="title">Compression ${r.cancelled ? "cancelled" : "finished"}</div>
+      <p>${num(r.processed)} files checked: <b>${num(r.replaced)} replaced</b> by a smaller version, ${num(r.kept)} left as they were${r.skipped ? `, ${num(r.skipped)} skipped (changed on disk — scan again)` : ""}.<br>
+      ${bytes(r.bytes_before)} → <b>${bytes(r.bytes_after)}</b> (${r.bytes_before ? Math.round(100 - (r.bytes_after / r.bytes_before) * 100) : 0}% smaller)</p>
+      ${r.errors.length ? `<details><summary>${r.errors.length} errors (those files were left untouched)</summary><pre class="small">${esc(r.errors.join("\n"))}</pre></details>` : ""}</div>`;
+    toast("Compression finished"); refreshNavStats(); lib.items = []; views.compress?.();
   }
 });
 
@@ -731,31 +731,53 @@ $("#labels-table").addEventListener("click", async (e) => {
 });
 
 // =====================================================================
-// EXPORT
+// COMPRESS
 // =====================================================================
-views.export = async () => {
-  const o = await call("default_export_options");
-  const f = $("#export-form");
+async function updateOriginals() {
+  const o = await call("originals_info");
+  $("#orig-info").textContent = o.files ? `${num(o.files)} originals (${bytes(o.bytes)}) are waiting in .organizer-originals. Check a few compressed photos, then delete them to free the space.` : "Nothing waiting — no replaced originals on disk.";
+  $("#orig-delete").disabled = !o.files;
+}
+const updatePreview = debounce(async () => {
+  try {
+    const [n, size] = await invoke("compress_preview", { query: $("#compress-form").elements.query.value });
+    $("#cmp-preview").textContent = `${num(n)} file${n === 1 ? "" : "s"} (${bytes(size)}) not compressed yet match this query.`;
+  } catch (e) { $("#cmp-preview").textContent = String(e); }
+}, 300);
+views.compress = async () => {
+  const o = await call("compress_options");
+  const f = $("#compress-form");
   for (const [k, v] of Object.entries(o)) {
     const el = f.elements[k]; if (!el) continue;
     if (el.type === "checkbox") el.checked = !!v; else el.value = v;
   }
+  updatePreview(); updateOriginals();
 };
-$("#exp-pick").addEventListener("click", async () => { const p = await pickFolder("Where should the compact library go?"); if (p) $("#export-form").elements.dest.value = p; });
-$("#export-form").addEventListener("submit", async (e) => {
+$("#compress-form").elements.query.addEventListener("input", updatePreview);
+$("#compress-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target, o = {};
   for (const el of f.elements) {
     if (!el.name) continue;
     o[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   }
-  await call("start_export", { options: o });
-  showJob("Exporting…");
+  const [n, size] = await call("compress_preview", { query: o.query });
+  if (!n) return toast("Nothing to compress for this query");
+  const where = o.keep_originals ? "The originals are moved to .organizer-originals until you delete them." : "Replaced originals are DELETED from this disk right away (they remain on Google Drive).";
+  if (!(await confirmBox(`Compress ${num(n)} files (${bytes(size)}) in place?
+
+${where}`))) return;
+  await call("start_compress", { options: o });
+  showJob("Compressing…");
 });
-$("#exp-lib").addEventListener("click", async () => {
-  const dest = $("#export-form").elements.dest.value; if (!dest) return toast("Choose the export folder first", true);
-  const n = await call("write_library", { dest }); toast(`library.json updated (${num(n)} files)`);
+$("#orig-delete").addEventListener("click", async () => {
+  const o = await call("originals_info");
+  if (!(await confirmBox(`Permanently delete ${num(o.files)} replaced originals (${bytes(o.bytes)}) from this disk?
+
+The compressed versions stay in your library and the originals stay on Google Drive.`))) return;
+  const r = await call("delete_originals"); toast(`Deleted ${num(r.files)} originals, freed ${bytes(r.bytes)}`); updateOriginals();
 });
+$("#lib-write").addEventListener("click", async () => { const n = await call("write_library"); toast(`library.json updated (${num(n)} files)`); });
 
 // =====================================================================
 (async function init() {

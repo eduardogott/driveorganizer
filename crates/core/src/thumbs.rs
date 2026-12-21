@@ -9,11 +9,27 @@ use std::sync::OnceLock;
 
 pub const THUMB_SIZE: u32 = 360;
 
+/// Where an external tool lives: next to our executable (the Windows
+/// download ships `ffmpeg\ffmpeg.exe`), else whatever is on PATH.
+fn tool_path(name: &str) -> PathBuf {
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        for cand in [dir.join("ffmpeg").join(&exe), dir.join(&exe), dir.join("ffmpeg").join("bin").join(&exe)] {
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    PathBuf::from(name)
+}
+
 /// An external tool (ffmpeg/ffprobe). On Windows, without a console window
 /// popping up for every file.
 pub fn tool(name: &str) -> Command {
+    static PATHS: OnceLock<std::sync::Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
+    let path = PATHS.get_or_init(Default::default).lock().unwrap().entry(name.to_string()).or_insert_with(|| tool_path(name)).clone();
     #[allow(unused_mut)]
-    let mut c = Command::new(name);
+    let mut c = Command::new(path);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

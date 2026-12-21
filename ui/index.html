@@ -13,7 +13,7 @@
     <button data-view="import"><i>⇪</i>Import &amp; scan</button>
     <button data-view="cleanup"><i>✂</i>Clean up</button>
     <button data-view="organize"><i>⌘</i>Organize</button>
-    <button data-view="export"><i>⇩</i>Compact export</button>
+    <button data-view="compress"><i>⇲</i>Compress</button>
     <div class="spacer"></div>
     <div id="nav-stats" class="muted small"></div>
   </aside>
@@ -30,6 +30,7 @@
           <option value="type:media -has:people">Without people</option>
           <option value="type:media -has:event">Without event</option>
           <option value="type:media datesrc:mtime">Unknown date (file time)</option>
+          <option value="is:uncompressed">Not compressed yet</option>
           <option value="has:gps -has:place">GPS but no place</option>
           <option value="is:fav">Favourites</option>
           <option value="type:video">Videos</option>
@@ -147,27 +148,30 @@
       </div>
     </section>
 
-    <!-- ================= EXPORT ================= -->
-    <section id="view-export" class="view">
-      <h1>Compact export</h1>
-      <p class="muted">Builds a smaller, organised copy for everyday browsing while the originals stay on Google Drive. Photos are re-encoded as JPEG (EXIF, GPS and colour profile kept), videos as H.265. If a file would not get meaningfully smaller, the original is copied instead. A single <code>library.json</code> at the top of the export folder records every file with its date, people, places, events, tags, rating and notes — readable without this app. Re-running only processes what is new.</p>
-      <form id="export-form" class="form">
-        <label>Destination folder <span class="row"><input name="dest" required placeholder="/path/to/Family Photos" /><button type="button" id="exp-pick">Choose…</button></span></label>
-        <label>Which files (search query) <input name="query" /></label>
-        <label>Folder layout <input name="layout" /><small class="muted">Tokens: {year} {month} {day} {event} {place} {people} {folder} {name} {stem}. Undated files go to <code>Undated/{folder}</code>.</small></label>
+    <!-- ================= COMPRESS ================= -->
+    <section id="view-compress" class="view">
+      <h1>Compress</h1>
+      <p class="muted">Makes your library smaller <b>in place</b>. Photos are re-encoded as JPEG (date, GPS, camera info and colour profile kept), videos as H.265 MP4. A file is only replaced when the result is clearly smaller; otherwise it stays exactly as it is. Each file is compressed at most once, labels follow files even when <code>.png</code> becomes <code>.jpg</code>, and the file's date is kept. The untouched originals remain on Google Drive.</p>
+      <form id="compress-form" class="form">
+        <label>Which files (search query) <input name="query" /><small class="muted" id="cmp-preview"></small></label>
         <div class="grid2">
-          <label>JPEG quality <input name="jpeg_quality" type="number" min="40" max="100" /><small class="muted">82 is visually lossless for most photos</small></label>
-          <label>Max photo size (longest edge, px, 0 = keep) <input name="max_dimension" type="number" min="0" step="64" /><small class="muted">3840 = 4K screens</small></label>
+          <label class="check"><input type="checkbox" name="compress_photos" /> Compress photos</label>
+          <label class="check"><input type="checkbox" name="compress_videos" /> Compress videos</label>
+          <label>JPEG quality <input name="jpeg_quality" type="number" min="40" max="100" /><small class="muted">82 looks identical to the original for almost every photo</small></label>
+          <label>Max photo size (longest edge, px, 0 = keep) <input name="max_dimension" type="number" min="0" step="64" /><small class="muted">3840 = 4K screen. Old cameras (3–12 MP) are usually below this anyway.</small></label>
           <label>Video quality (x265 CRF) <input name="video_crf" type="number" min="16" max="36" /><small class="muted">23 great · 26 good · 28 small</small></label>
           <label>Max video short side (px, 0 = keep) <input name="video_max_short_side" type="number" min="0" step="2" /><small class="muted">1080 = Full HD</small></label>
+          <label>Replace only if the new file is at most … % of the original <input name="max_ratio_percent" type="number" min="10" max="99" /><small class="muted">85 = must save at least 15%</small></label>
         </div>
-        <label class="check"><input type="checkbox" name="compress_videos" /> Compress videos (needs ffmpeg)</label>
-        <label class="check"><input type="checkbox" name="skip_duplicates" /> Only one copy of exact duplicates</label>
-        <label class="check"><input type="checkbox" name="trust_file_dates" /> Trust file-modified dates for undated files</label>
-        <label class="check"><input type="checkbox" name="overwrite" /> Re-export files already exported</label>
-        <div class="row"><button type="submit" class="primary">Start export</button><button type="button" id="exp-lib">Only update library.json</button></div>
+        <label class="check"><input type="checkbox" name="keep_originals" /><span>Keep replaced originals in <code>.organizer-originals</code> until I delete them (needs free disk space; lets you compare before deleting)</span></label>
+        <div class="row"><button type="submit" class="primary">Start compressing</button></div>
       </form>
-      <div id="export-report"></div>
+      <div id="compress-report"></div>
+      <h2>Replaced originals</h2>
+      <div class="row"><span id="orig-info" class="muted"></span><button id="orig-delete" class="danger">Delete them</button></div>
+      <h2>library.json</h2>
+      <p class="muted">All your labels, dates, ratings and notes are written to <code>library.json</code> at the top of your library folder — readable without this app. It is updated automatically after every scan, after compressing and when you close the app.</p>
+      <div class="row"><button id="lib-write">Update library.json now</button></div>
     </section>
   </main>
 
