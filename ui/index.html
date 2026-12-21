@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Drive Organizer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <aside id="nav">
+    <div class="brand"><img src="icon.png" alt="" /><span>Drive Organizer</span></div>
+    <button data-view="library" class="active"><i>▦</i>Library</button>
+    <button data-view="import"><i>⇪</i>Import &amp; scan</button>
+    <button data-view="cleanup"><i>✂</i>Clean up</button>
+    <button data-view="organize"><i>⌘</i>Organize</button>
+    <button data-view="export"><i>⇩</i>Compact export</button>
+    <div class="spacer"></div>
+    <div id="nav-stats" class="muted small"></div>
+  </aside>
+
+  <main>
+    <!-- ================= LIBRARY ================= -->
+    <section id="view-library" class="view active">
+      <div class="searchbar">
+        <input id="q" type="search" placeholder='Search…  e.g. person:mom place:bahia year:2008..2010 -tag:blurry   (press ? for help)' autocomplete="off" spellcheck="false" />
+        <button id="q-help-btn" class="ghost" title="Search help">?</button>
+        <select id="q-preset" title="Quick filters">
+          <option value="">Quick filters…</option>
+          <option value="type:media is:untagged">Not organised yet</option>
+          <option value="type:media -has:people">Without people</option>
+          <option value="type:media -has:event">Without event</option>
+          <option value="type:media datesrc:mtime">Unknown date (file time)</option>
+          <option value="has:gps -has:place">GPS but no place</option>
+          <option value="is:fav">Favourites</option>
+          <option value="type:video">Videos</option>
+          <option value="is:dup">Duplicates</option>
+          <option value="is:trashed">Trash</option>
+        </select>
+      </div>
+      <div id="q-error" class="error hidden"></div>
+      <div id="timeline"></div>
+      <div class="resultbar">
+        <span id="result-count" class="muted"></span>
+        <span class="spacer"></span>
+        <label class="small muted">Size <input id="zoom" type="range" min="90" max="320" value="170" /></label>
+        <button id="sel-all" class="ghost small">Select all results</button>
+        <button id="sel-none" class="ghost small">Clear selection</button>
+      </div>
+      <div class="library-body">
+        <div id="grid" class="grid" tabindex="0"></div>
+        <aside id="detail" class="detail"></aside>
+      </div>
+    </section>
+
+    <!-- ================= IMPORT ================= -->
+    <section id="view-import" class="view">
+      <h1>Import &amp; scan</h1>
+      <p class="muted">Add the folder where you extracted your Google Takeout (or any backup). Files are never modified by scanning — the app only reads them and builds its catalog. Re-scanning is incremental, so it is cheap to run again after you add or remove files.</p>
+      <div class="row">
+        <button id="add-root" class="primary">＋ Add folder…</button>
+        <button id="scan-all">Scan all folders</button>
+        <label><input type="checkbox" id="opt-thumbs" checked /> thumbnails</label>
+        <label><input type="checkbox" id="opt-phash" checked /> similar-photo detection</label>
+        <label><input type="checkbox" id="opt-force" /> re-process everything</label>
+      </div>
+      <table id="roots" class="table"></table>
+      <h2>Catalog</h2>
+      <div id="stats" class="cards"></div>
+      <div id="env-warn"></div>
+      <details class="tips">
+        <summary>Tips for Google Takeout</summary>
+        <ul>
+          <li>On <b>takeout.google.com</b> pick <b>Drive</b> (and <b>Google Photos</b> if you use it), choose <b>.zip</b> and the largest size (50 GB) so there are fewer parts.</li>
+          <li>Extract <b>all parts into the same folder</b> — Takeout splits folders across zips, and they merge back when extracted together.</li>
+          <li>Google Photos exports come with <code>.json</code> files next to each photo containing the real date, GPS and <b>names of people</b> Google recognised. This app reads them automatically.</li>
+          <li>Tip: upload the family photos to Google Photos first, let it group faces, name the groups, then Takeout from Photos — you get face recognition for free and the names are imported here.</li>
+          <li>Keep the extraction on a fast disk (SSD). The first scan of 200 GB is mostly disk reading; later scans only look at what changed.</li>
+        </ul>
+      </details>
+    </section>
+
+    <!-- ================= CLEANUP ================= -->
+    <section id="view-cleanup" class="view">
+      <h1>Clean up</h1>
+      <p class="muted">Nothing is deleted right away: <b>Trash</b> moves files into a hidden <code>.organizer-trash</code> folder inside the scanned folder, and you can restore them. Only “Empty trash” deletes for real.</p>
+      <div class="tabs" id="cleanup-tabs">
+        <button data-tab="junk" class="active">Junk categories</button>
+        <button data-tab="dupes">Exact duplicates</button>
+        <button data-tab="similar">Similar photos</button>
+        <button data-tab="trash">Trash</button>
+      </div>
+      <div id="cleanup-junk" class="tab active"><div id="junk-cards" class="cards"></div><div id="junk-review"></div></div>
+      <div id="cleanup-dupes" class="tab"><div class="row"><button id="dupes-trash-all" class="danger">Trash every extra copy</button><span class="muted small">Keeps the best copy of each group (labelled / favourite / best-dated / shortest path).</span></div><div id="dupes-list"></div></div>
+      <div id="cleanup-similar" class="tab">
+        <div class="row"><label>Strictness <input type="range" id="sim-dist" min="1" max="14" value="6" /> <span id="sim-dist-v">6</span></label><button id="sim-load">Find similar</button><span class="muted small">Click photos to mark them, then trash the marked ones. The largest is suggested as keeper.</span></div>
+        <div id="similar-list"></div>
+      </div>
+      <div id="cleanup-trash" class="tab">
+        <div class="row"><button id="trash-restore">Restore selected</button><button id="trash-list">Save list for Google Drive…</button><button id="trash-empty" class="danger">Empty trash (delete permanently)</button></div>
+        <div id="trash-grid" class="grid"></div>
+      </div>
+    </section>
+
+    <!-- ================= ORGANIZE ================= -->
+    <section id="view-organize" class="view">
+      <h1>Organize</h1>
+      <div class="tabs" id="org-tabs">
+        <button data-tab="folders" class="active">By folder</button>
+        <button data-tab="events">Suggested events</button>
+        <button data-tab="places">Suggested places</button>
+        <button data-tab="labels">People, places, events &amp; tags</button>
+      </div>
+      <div id="org-folders" class="tab active">
+        <p class="muted">Old backups are often already grouped in folders like “Natal 2008” or “Viagem Bahia”. Label a whole folder in one go.</p>
+        <div class="row"><input id="folder-filter" placeholder="Filter folders…" /></div>
+        <table id="folders" class="table"></table>
+      </div>
+      <div id="org-events" class="tab">
+        <p class="muted">Photos taken close together in time usually belong to the same occasion. Give each burst a name.</p>
+        <div class="row">
+          <label>Split when nothing was taken for <input id="ev-gap" type="number" value="6" min="0.5" step="0.5" style="width:5em" /> hours</label>
+          <label>at least <input id="ev-min" type="number" value="10" min="2" style="width:4em" /> photos</label>
+          <label><input id="ev-unl" type="checkbox" checked /> only unnamed</label>
+          <button id="ev-load">Refresh</button>
+        </div>
+        <div id="events-list" class="suggestions"></div>
+      </div>
+      <div id="org-places" class="tab">
+        <p class="muted">Photos with GPS are grouped by location. Use “/” to build a hierarchy: <code>Brasil/Bahia/Salvador</code>. Searching <code>place:bahia</code> then also finds Salvador.</p>
+        <div class="row">
+          <label>Group within <input id="pl-km" type="number" value="2" min="0.1" step="0.5" style="width:5em" /> km</label>
+          <label>at least <input id="pl-min" type="number" value="5" min="1" style="width:4em" /> photos</label>
+          <label><input id="pl-unl" type="checkbox" checked /> only unnamed</label>
+          <button id="pl-load">Refresh</button>
+          <button id="pl-apply" title="Tag photos near any named place that don't have a place yet">Auto-tag near named places</button>
+        </div>
+        <div id="places-list" class="suggestions"></div>
+      </div>
+      <div id="org-labels" class="tab">
+        <div class="row">
+          <select id="lab-kind"><option value="person">People</option><option value="place">Places</option><option value="event">Events</option><option value="tag">Tags</option></select>
+          <input id="lab-new" placeholder="New label name (use / for hierarchy)" />
+          <button id="lab-add">Add</button>
+          <input id="lab-filter" placeholder="Filter…" />
+        </div>
+        <table id="labels-table" class="table"></table>
+      </div>
+    </section>
+
+    <!-- ================= EXPORT ================= -->
+    <section id="view-export" class="view">
+      <h1>Compact export</h1>
+      <p class="muted">Builds a smaller, organised copy for everyday browsing while the originals stay on Google Drive. Photos are re-encoded as JPEG (EXIF, GPS and colour profile kept), videos as H.265. If a file would not get meaningfully smaller, the original is copied instead. Every file gets an <code>.xmp</code> sidecar with its people/places/events/tags, readable by digiKam, Lightroom, Immich and others, plus an <code>organizer-index.csv</code>. Re-running only processes what is new.</p>
+      <form id="export-form" class="form">
+        <label>Destination folder <span class="row"><input name="dest" required placeholder="/path/to/Family Photos" /><button type="button" id="exp-pick">Choose…</button></span></label>
+        <label>Which files (search query) <input name="query" /></label>
+        <label>Folder layout <input name="layout" /><small class="muted">Tokens: {year} {month} {day} {event} {place} {people} {folder} {name} {stem}. Undated files go to <code>Undated/{folder}</code>.</small></label>
+        <div class="grid2">
+          <label>JPEG quality <input name="jpeg_quality" type="number" min="40" max="100" /><small class="muted">82 is visually lossless for most photos</small></label>
+          <label>Max photo size (longest edge, px, 0 = keep) <input name="max_dimension" type="number" min="0" step="64" /><small class="muted">3840 = 4K screens</small></label>
+          <label>Video quality (x265 CRF) <input name="video_crf" type="number" min="16" max="36" /><small class="muted">23 great · 26 good · 28 small</small></label>
+          <label>Max video short side (px, 0 = keep) <input name="video_max_short_side" type="number" min="0" step="2" /><small class="muted">1080 = Full HD</small></label>
+        </div>
+        <label class="check"><input type="checkbox" name="compress_videos" /> Compress videos (needs ffmpeg)</label>
+        <label class="check"><input type="checkbox" name="write_xmp" /> Write XMP sidecars with labels</label>
+        <label class="check"><input type="checkbox" name="skip_duplicates" /> Only one copy of exact duplicates</label>
+        <label class="check"><input type="checkbox" name="trust_file_dates" /> Trust file-modified dates for undated files</label>
+        <label class="check"><input type="checkbox" name="overwrite" /> Re-export files already exported</label>
+        <div class="row"><button type="submit" class="primary">Start export</button><button type="button" id="exp-xmp">Only refresh XMP sidecars</button></div>
+      </form>
+      <div id="export-report"></div>
+    </section>
+  </main>
+
+  <footer id="jobbar" class="hidden">
+    <span id="job-text"></span>
+    <progress id="job-progress" max="1" value="0"></progress>
+    <button id="job-cancel" class="ghost small">Cancel</button>
+  </footer>
+
+  <div id="lightbox" class="hidden"></div>
+  <div id="toast"></div>
+
+  <dialog id="help">
+    <h2>Search language</h2>
+    <table class="help">
+      <tr><td><code>person:mom</code> <code>person:"Tia Ana"</code></td><td>people (several = all of them in the photo)</td></tr>
+      <tr><td><code>person:mom|dad</code></td><td>either one</td></tr>
+      <tr><td><code>place:bahia</code> <code>event:"Natal 2008"</code> <code>tag:beach</code></td><td>labels — parents include children; <code>*</code> = prefix (<code>tag:praia*</code>), <code>person:*</code> = any</td></tr>
+      <tr><td><code>-tag:blurry</code></td><td>minus = exclude</td></tr>
+      <tr><td><code>year:2008</code> <code>year:2005..2009</code> <code>date:2009-12-24..2010-01-02</code></td><td>dates</td></tr>
+      <tr><td><code>before:2000</code> <code>after:2015-06</code> <code>month:dez</code></td><td>more dates (month names in EN/PT)</td></tr>
+      <tr><td><code>type:photo|video|raw|design</code> <code>ext:mov</code> <code>camera:canon</code></td><td>file properties</td></tr>
+      <tr><td><code>has:gps|date|people|place|event|tag|notes</code> <code>no:people</code></td><td>presence / absence</td></tr>
+      <tr><td><code>is:fav is:dup is:untagged is:portrait is:trashed</code></td><td>states</td></tr>
+      <tr><td><code>rating:>=4</code> <code>size:>20mb</code> <code>width:>3000</code></td><td>comparisons</td></tr>
+      <tr><td><code>near:-12.97,-38.50,5</code></td><td>within 5 km of a point</td></tr>
+      <tr><td><code>path:"Fotos antigas"</code> <code>name:IMG_*</code> <code>datesrc:mtime</code></td><td>folder / file name / where the date came from</td></tr>
+      <tr><td><code>sort:date</code> <code>sort:-size</code> <code>sort:random</code></td><td>ordering (default: newest first)</td></tr>
+      <tr><td><code>praia natal</code></td><td>free words match path, notes, camera and any label (accents ignored)</td></tr>
+    </table>
+    <h3>Keyboard</h3>
+    <p class="small">Enter/double-click: open viewer · ←/→ in viewer · F favourite · 0–5 rating · Delete trash · Ctrl/⌘-A select all · Esc close / clear</p>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "src-tauri"]
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+
+# Image decoding is painfully slow unoptimised; keep dev builds usable.
+[profile.dev.package."*"]
+opt-level = 3

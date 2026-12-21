@@ -1,0 +1,15 @@
+{
+  "name": "drive-organizer",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Desktop app (Tauri + Rust) to clean up, compress, organise and search a family photo/video archive",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icons": "tauri icon src-tauri/icons/source.png"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

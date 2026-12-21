@@ -1,0 +1,22 @@
+[package]
+name = "drive-organizer"
+version = "0.1.0"
+description = "Organise, de-clutter, compress and search a family photo & video archive"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "drive_organizer_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.105"
+organizer-core = { path = "../crates/core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+
+[build-dependencies]
+tauri-build = "2.8.1"

@@ -1,0 +1,129 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Root {
+    pub id: i64,
+    pub path: String,
+    pub added_at: i64,
+    pub file_count: i64,
+    pub total_size: i64,
+}
+
+/// What the grid needs for one tile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileSummary {
+    pub id: i64,
+    pub root_id: i64,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub file_name: String,
+    pub kind: String,
+    pub size: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration: Option<f64>,
+    pub taken_at: Option<i64>,
+    pub thumb: Option<String>,
+    pub status: String,
+    pub rating: i64,
+    pub favorite: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileDetail {
+    #[serde(flatten)]
+    pub summary: FileSummary,
+    pub ext: String,
+    pub mtime: i64,
+    pub hash: Option<String>,
+    pub phash: Option<i64>,
+    pub taken_src: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub camera: Option<String>,
+    pub orientation: Option<i64>,
+    pub notes: Option<String>,
+    pub export_path: Option<String>,
+    pub error: Option<String>,
+    pub labels: Vec<Label>,
+    /// Other files with exactly the same bytes.
+    pub duplicates: Vec<FileSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelKind {
+    Person,
+    Place,
+    Event,
+    Tag,
+}
+
+impl LabelKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LabelKind::Person => "person",
+            LabelKind::Place => "place",
+            LabelKind::Event => "event",
+            LabelKind::Tag => "tag",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "person" | "people" | "who" => LabelKind::Person,
+            "place" | "where" | "location" | "loc" => LabelKind::Place,
+            "event" | "when" => LabelKind::Event,
+            "tag" | "tags" | "keyword" => LabelKind::Tag,
+            _ => return None,
+        })
+    }
+    pub const ALL: [LabelKind; 4] = [LabelKind::Person, LabelKind::Place, LabelKind::Event, LabelKind::Tag];
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Label {
+    pub id: i64,
+    pub kind: LabelKind,
+    pub name: String,
+    pub parent_id: Option<i64>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub start_at: Option<i64>,
+    pub end_at: Option<i64>,
+    pub notes: Option<String>,
+    /// Number of active files carrying this label (directly).
+    pub count: i64,
+    /// Cover thumbnail (first labelled file's thumb), if any.
+    pub cover: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stats {
+    pub total_files: i64,
+    pub total_size: i64,
+    pub by_kind: Vec<KindStat>,
+    pub trashed_files: i64,
+    pub trashed_size: i64,
+    pub with_date: i64,
+    pub with_gps: i64,
+    pub labelled: i64,
+    pub media_files: i64,
+    pub exported: i64,
+    pub labels: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KindStat {
+    pub kind: String,
+    pub count: i64,
+    pub size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FileUpdate {
+    pub rating: Option<i64>,
+    pub favorite: Option<bool>,
+    pub notes: Option<String>,
+    /// Override the capture date (unix seconds, naive local time).
+    pub taken_at: Option<i64>,
+}
