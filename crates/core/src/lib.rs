@@ -13,6 +13,7 @@ pub mod export;
 pub mod fold;
 pub mod kind;
 pub mod labels;
+pub mod library;
 pub mod meta;
 pub mod model;
 pub mod phash;
@@ -20,7 +21,6 @@ pub mod query;
 pub mod scan;
 pub mod search;
 pub mod thumbs;
-pub mod xmp;
 
 pub use db::Catalog;
 pub use model::*;

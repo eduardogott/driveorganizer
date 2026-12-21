@@ -49,13 +49,12 @@ USAGE: organizer-cli [--data DIR] <command> [args]
   search <query>              e.g. search 'person:mom year:2008 has:gps'
   cleanup                     junk / duplicate summary
   trash-category <key>        move a whole cleanup category to trash (e.g. system, exact_dupes)
-  trash-list <file.csv>       write trashed/deleted paths (to delete them on Drive too)
   events [gap_hours] [min]    suggested events from time clusters
   places [cell_km] [min]      suggested places from GPS clusters
   label <kind> <name> <query> label every result of a query (kind: person|place|event|tag)
   labels                      list labels
-  export <dest> [query]       build the compact organised copy
-  xmp <file-id>               print the XMP sidecar for a file
+  export <dest> [query]       build the compact organised copy (+ library.json)
+  library <dest>              rewrite <dest>/library.json without re-encoding
 
 Data dir defaults to the app's (override with --data or ORGANIZER_DATA).";
 
@@ -131,10 +130,6 @@ fn main() -> Result<()> {
             let r = cat.trash(&ids)?;
             println!("moved {} files ({}) to trash; {} errors", r.moved, human(r.bytes), r.errors.len());
         }
-        "trash-list" => {
-            let out = rest.first().map(PathBuf::from).unwrap_or_else(|| "trash-list.csv".into());
-            println!("wrote {} rows to {}", cat.write_trash_list(&out)?, out.display());
-        }
         "events" => {
             let gap = rest.first().and_then(|s| s.parse().ok()).unwrap_or(6.0);
             let min = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -178,9 +173,9 @@ fn main() -> Result<()> {
                 println!("  ! {e}");
             }
         }
-        "xmp" => {
-            let id: i64 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(0);
-            println!("{}", cat.xmp_for(id)?);
+        "library" => {
+            let dest = PathBuf::from(rest.first().cloned().unwrap_or_default());
+            println!("library.json: {} files", cat.write_library(&dest)?);
         }
         "help" | "--help" | "-h" => println!("{HELP}"),
         other => bail!("unknown command {other}\n\n{HELP}"),

@@ -96,7 +96,7 @@
         <div id="similar-list"></div>
       </div>
       <div id="cleanup-trash" class="tab">
-        <div class="row"><button id="trash-restore">Restore selected</button><button id="trash-list">Save list for Google Drive…</button><button id="trash-empty" class="danger">Empty trash (delete permanently)</button></div>
+        <div class="row"><button id="trash-restore">Restore selected</button><button id="trash-empty" class="danger">Empty trash (delete permanently)</button></div>
         <div id="trash-grid" class="grid"></div>
       </div>
     </section>
@@ -150,7 +150,7 @@
     <!-- ================= EXPORT ================= -->
     <section id="view-export" class="view">
       <h1>Compact export</h1>
-      <p class="muted">Builds a smaller, organised copy for everyday browsing while the originals stay on Google Drive. Photos are re-encoded as JPEG (EXIF, GPS and colour profile kept), videos as H.265. If a file would not get meaningfully smaller, the original is copied instead. Every file gets an <code>.xmp</code> sidecar with its people/places/events/tags, readable by digiKam, Lightroom, Immich and others, plus an <code>organizer-index.csv</code>. Re-running only processes what is new.</p>
+      <p class="muted">Builds a smaller, organised copy for everyday browsing while the originals stay on Google Drive. Photos are re-encoded as JPEG (EXIF, GPS and colour profile kept), videos as H.265. If a file would not get meaningfully smaller, the original is copied instead. A single <code>library.json</code> at the top of the export folder records every file with its date, people, places, events, tags, rating and notes — readable without this app. Re-running only processes what is new.</p>
       <form id="export-form" class="form">
         <label>Destination folder <span class="row"><input name="dest" required placeholder="/path/to/Family Photos" /><button type="button" id="exp-pick">Choose…</button></span></label>
         <label>Which files (search query) <input name="query" /></label>
@@ -162,11 +162,10 @@
           <label>Max video short side (px, 0 = keep) <input name="video_max_short_side" type="number" min="0" step="2" /><small class="muted">1080 = Full HD</small></label>
         </div>
         <label class="check"><input type="checkbox" name="compress_videos" /> Compress videos (needs ffmpeg)</label>
-        <label class="check"><input type="checkbox" name="write_xmp" /> Write XMP sidecars with labels</label>
         <label class="check"><input type="checkbox" name="skip_duplicates" /> Only one copy of exact duplicates</label>
         <label class="check"><input type="checkbox" name="trust_file_dates" /> Trust file-modified dates for undated files</label>
         <label class="check"><input type="checkbox" name="overwrite" /> Re-export files already exported</label>
-        <div class="row"><button type="submit" class="primary">Start export</button><button type="button" id="exp-xmp">Only refresh XMP sidecars</button></div>
+        <div class="row"><button type="submit" class="primary">Start export</button><button type="button" id="exp-lib">Only update library.json</button></div>
       </form>
       <div id="export-report"></div>
     </section>

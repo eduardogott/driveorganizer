@@ -2503,6 +2503,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "chrono",
+ "dunce",
  "image",
  "img-parts",
  "kamadak-exif",

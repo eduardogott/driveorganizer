@@ -4,8 +4,9 @@
 //! downscale), videos re-encoded with H.265 via ffmpeg. Whenever the result
 //! would not be meaningfully smaller the original is copied instead, so the
 //! export never loses quality for nothing. Files are laid out by a template
-//! like `{year}/{year}-{month} {event}/{name}` and an XMP sidecar with all
-//! labels is written next to each one. The export is resumable.
+//! like `{year}/{year}-{month} {event}/{name}`, and one `library.json` at the
+//! top of the export folder records every file with all its labels. The
+//! export is resumable.
 
 use crate::db::Catalog;
 use crate::job::{CancelFlag, Progress, ProgressFn};
@@ -18,7 +19,6 @@ use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportOptions {
@@ -35,7 +35,6 @@ pub struct ExportOptions {
     pub video_crf: u8,
     /// Short side limit for videos (1080 = Full HD); 0 keeps resolution.
     pub video_max_short_side: u32,
-    pub write_xmp: bool,
     /// Keep only one copy of exact duplicates.
     pub skip_duplicates: bool,
     /// Use the file-modified time for folder layout when nothing better is known.
@@ -56,7 +55,6 @@ impl Default for ExportOptions {
             compress_videos: true,
             video_crf: 26,
             video_max_short_side: 1080,
-            write_xmp: true,
             skip_duplicates: true,
             trust_file_dates: false,
             overwrite: false,
@@ -97,7 +95,12 @@ fn sanitize(s: &str) -> String {
     while out.ends_with('.') || out.ends_with(' ') {
         out.pop();
     }
-    out.chars().take(120).collect()
+    let out: String = out.chars().take(120).collect();
+    // Windows refuses these names even with an extension.
+    let stem = out.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+    if reserved.contains(&stem.as_str()) { format!("_{out}") } else { out }
 }
 
 pub fn render_layout(layout: &str, vars: &HashMap<&str, String>) -> PathBuf {
@@ -146,7 +149,7 @@ impl Catalog {
         let dest = PathBuf::from(&opts.dest);
         anyhow::ensure!(!opts.dest.trim().is_empty(), "choose a destination folder");
         std::fs::create_dir_all(&dest).with_context(|| format!("creating {}", dest.display()))?;
-        let dest = std::fs::canonicalize(&dest)?;
+        let dest = dunce::canonicalize(&dest)?;
         for r in self.roots()? {
             anyhow::ensure!(!dest.starts_with(&r.path), "the export folder must not be inside a scanned folder ({})", r.path);
         }
@@ -155,7 +158,6 @@ impl Catalog {
         let mut seen_hash: HashSet<String> = HashSet::new();
         let mut used: HashSet<PathBuf> = HashSet::new();
         let mut jobs = vec![];
-        let mut index_rows = vec![];
         for id in &ids {
             let (root, rel, kind, ext, hash, export_path, size): (String, String, String, String, Option<String>, Option<String>, i64) = self.conn.query_row(
                 "SELECT r.path, f.rel_path, f.kind, f.ext, f.hash, f.export_path, f.size FROM files f JOIN roots r ON r.id=f.root_id WHERE f.id=?1",
@@ -195,7 +197,6 @@ impl Catalog {
                 n += 1;
             }
             used.insert(candidate.clone());
-            index_rows.push((candidate.clone(), *id));
             let already = export_path.as_ref().map(|p| dest.join(p).exists()).unwrap_or(false);
             if already && !opts.overwrite {
                 rep.skipped += 1;
@@ -225,7 +226,7 @@ impl Catalog {
                 })
                 .collect();
             for (id, dst, size_in, r) in results {
-                self.record(&mut rep, id, &dst, size_in, r, &dest, opts)?;
+                self.record(&mut rep, id, &dst, size_in, r, &dest)?;
             }
             done += batch.len() as u64;
             progress(Progress { job: "export".into(), phase: "photos".into(), done, total, current: batch.last().map(|j| j.dst.to_string_lossy().to_string()), message: None });
@@ -238,17 +239,19 @@ impl Catalog {
             progress(Progress { job: "export".into(), phase: "videos".into(), done, total, current: Some(j.dst.to_string_lossy().to_string()), message: None });
             let size_in = std::fs::metadata(&j.src).map(|m| m.len()).unwrap_or(0);
             let r = export_video(&j, &dest, opts);
-            self.record(&mut rep, j.id, &j.dst, size_in, r, &dest, opts)?;
+            self.record(&mut rep, j.id, &j.dst, size_in, r, &dest)?;
             done += 1;
         }
-        // a portable index next to the files
-        self.write_index(&dest, &index_rows)?;
+        // one portable file with everything, at the top of the tree
+        if !rep.cancelled || rep.files > 0 {
+            self.write_library(&dest)?;
+        }
         progress(Progress { job: "export".into(), phase: "done".into(), done, total, current: None, message: None });
         Ok(rep)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record(&self, rep: &mut ExportReport, id: i64, dst: &Path, size_in: u64, r: Result<Outcome>, dest: &Path, opts: &ExportOptions) -> Result<()> {
+    fn record(&self, rep: &mut ExportReport, id: i64, dst: &Path, size_in: u64, r: Result<Outcome>, dest: &Path) -> Result<()> {
         match r {
             Ok(o) => {
                 let (out, path) = match o {
@@ -266,50 +269,12 @@ impl Catalog {
                 rep.bytes_out += out;
                 let rel = path.strip_prefix(dest).unwrap_or(&path).to_string_lossy().replace('\\', "/");
                 self.conn.execute("UPDATE files SET export_path=?1 WHERE id=?2", params![rel, id])?;
-                if opts.write_xmp {
-                    let xmp = self.xmp_for(id)?;
-                    let mut p = path.into_os_string();
-                    p.push(".xmp");
-                    std::fs::write(p, xmp)?;
-                }
             }
             Err(e) => rep.errors.push(format!("{}: {e:#}", dst.display())),
         }
         Ok(())
     }
 
-    /// Re-write XMP sidecars of already exported files (after more labelling).
-    pub fn refresh_xmp(&self, dest: &Path) -> Result<usize> {
-        let mut st = self.conn.prepare("SELECT id, export_path FROM files WHERE export_path IS NOT NULL AND status='active'")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-        let mut n = 0;
-        for (id, rel) in rows {
-            let p = dest.join(&rel);
-            if p.exists() {
-                std::fs::write(format!("{}.xmp", p.display()), self.xmp_for(id)?)?;
-                n += 1;
-            }
-        }
-        Ok(n)
-    }
-
-    fn write_index(&self, dest: &Path, rows: &[(PathBuf, i64)]) -> Result<()> {
-        let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        let mut out = String::from("path,taken_at,people,places,events,tags,rating,favorite,notes,original\n");
-        for (p, id) in rows {
-            let d = self.file(*id)?;
-            let names = |k: crate::LabelKind| d.labels.iter().filter(|l| l.kind == k).map(|l| l.name.as_str()).collect::<Vec<_>>().join("; ");
-            let date = d.summary.taken_at.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
-            out.push_str(&format!(
-                "{},{},{},{},{},{},{},{},{},{}\n",
-                q(&p.to_string_lossy()), date, q(&names(crate::LabelKind::Person)), q(&names(crate::LabelKind::Place)),
-                q(&names(crate::LabelKind::Event)), q(&names(crate::LabelKind::Tag)), d.summary.rating, d.summary.favorite as u8,
-                q(d.notes.as_deref().unwrap_or("")), q(&d.summary.rel_path)
-            ));
-        }
-        std::fs::write(dest.join("organizer-index.csv"), out)?;
-        Ok(())
-    }
 }
 
 fn set_time(p: &Path, t: Option<i64>) {
@@ -412,7 +377,7 @@ fn export_video(j: &Job, dest: &Path, o: &ExportOptions) -> Result<Outcome> {
         return copy_original(j, &out);
     }
     let tmp = out.with_extension("partial.mp4");
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::thumbs::tool("ffmpeg");
     cmd.args(["-v", "error", "-y", "-i"]).arg(&j.src);
     cmd.args(["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0"]);
     if o.video_max_short_side > 0 {

@@ -129,7 +129,7 @@ impl Catalog {
     // ---------- roots ----------
 
     pub fn add_root(&self, path: &Path) -> Result<i64> {
-        let canon = std::fs::canonicalize(path).with_context(|| format!("folder not found: {}", path.display()))?;
+        let canon = dunce::canonicalize(path).with_context(|| format!("folder not found: {}", path.display()))?;
         anyhow::ensure!(canon.is_dir(), "{} is not a folder", canon.display());
         let p = canon.to_string_lossy().to_string();
         self.conn.execute("INSERT OR IGNORE INTO roots(path, added_at) VALUES (?1, ?2)", params![p, now()])?;
@@ -253,6 +253,21 @@ impl Catalog {
             self.conn.execute("UPDATE files SET taken_at=?1, taken_src='manual' WHERE id=?2", params![t, id])?;
         }
         Ok(())
+    }
+
+    /// Move capture dates by a fixed amount — for cameras whose clock was
+    /// wrong (never set, wrong year, not switched to summer time…).
+    pub fn shift_dates(&self, ids: &[i64], seconds: i64) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction()?;
+        let mut n = 0;
+        {
+            let mut st = tx.prepare("UPDATE files SET taken_at=taken_at+?1, taken_src='manual' WHERE id=?2 AND taken_at IS NOT NULL")?;
+            for id in ids {
+                n += st.execute(params![seconds, id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     pub fn stats(&self) -> Result<Stats> {

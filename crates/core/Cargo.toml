@@ -17,6 +17,7 @@ path = "src/bin/organizer-cli.rs"
 anyhow = "1.0.105"
 blake3 = { version = "1.8.9", features = ["mmap"] }
 chrono = "0.4.46"
+dunce = "1.0.5"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "tiff", "bmp"] }
 img-parts = "0.4.2"
 kamadak-exif = "0.6.2"

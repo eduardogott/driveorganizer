@@ -5,7 +5,6 @@ use regex::Regex;
 use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 #[derive(Debug, Default, Clone)]
@@ -251,14 +250,14 @@ pub fn apply_sidecar(s: &Sidecar, m: &mut MediaMeta) {
 
 pub fn has_ffprobe() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
-    *HAS.get_or_init(|| Command::new("ffprobe").arg("-version").output().map(|o| o.status.success()).unwrap_or(false))
+    *HAS.get_or_init(|| crate::thumbs::tool("ffprobe").arg("-version").output().map(|o| o.status.success()).unwrap_or(false))
 }
 
 pub fn probe_video(path: &Path, m: &mut MediaMeta) {
     if !has_ffprobe() {
         return;
     }
-    let Ok(out) = Command::new("ffprobe")
+    let Ok(out) = crate::thumbs::tool("ffprobe")
         .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
         .arg(path)
         .output()

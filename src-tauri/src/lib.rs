@@ -293,10 +293,6 @@ fn empty_trash(state: State<AppState>) -> Res<TrashReport> {
     with_cat!(state, |c| c.empty_trash())
 }
 
-#[tauri::command]
-fn write_trash_list(state: State<AppState>, path: String) -> Res<usize> {
-    with_cat!(state, |c| c.write_trash_list(&PathBuf::from(path)))
-}
 
 // ---------------- suggestions ----------------
 
@@ -346,9 +342,15 @@ fn start_export(app: AppHandle, state: State<AppState>, options: ExportOptions) 
     spawn_job(app, "export", move |cat, cancel, progress| cat.export(&options, cancel, progress))
 }
 
+/// Rewrite library.json in the export folder (e.g. after more labelling).
 #[tauri::command]
-fn refresh_xmp(state: State<AppState>, dest: String) -> Res<usize> {
-    with_cat!(state, |c| c.refresh_xmp(&PathBuf::from(dest)))
+fn write_library(state: State<AppState>, dest: String) -> Res<usize> {
+    with_cat!(state, |c| c.write_library(&PathBuf::from(dest)))
+}
+
+#[tauri::command]
+fn shift_dates(state: State<AppState>, ids: Vec<i64>, seconds: i64) -> Res<usize> {
+    with_cat!(state, |c| c.shift_dates(&ids, seconds))
 }
 
 // ---------------- OS ----------------
@@ -392,11 +394,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info, stats, roots, add_root, remove_root, start_scan, cancel_job,
-            search, search_ids, file_detail, update_files, folders,
+            search, search_ids, file_detail, update_files, shift_dates, folders,
             labels, ensure_label, update_label, delete_label, merge_labels, assign, unassign, assign_new, assign_query, assign_folder,
-            cleanup_summary, cleanup_list, trash_category, exact_dupes, similar_groups, trash, restore, empty_trash, write_trash_list,
+            cleanup_summary, cleanup_list, trash_category, exact_dupes, similar_groups, trash, restore, empty_trash,
             event_suggestions, name_event, place_suggestions, name_place, apply_places,
-            default_export_options, start_export, refresh_xmp, reveal, open_path
+            default_export_options, start_export, write_library, reveal, open_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Drive Organizer");

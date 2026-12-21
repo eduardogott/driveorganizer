@@ -45,10 +45,6 @@ async function pickFolder(title) {
   if (T.dialog?.open) return await T.dialog.open({ directory: true, multiple: false, title });
   return window.prompt(title + " (full path)");
 }
-async function pickSave(name) {
-  if (T.dialog?.save) return await T.dialog.save({ defaultPath: name });
-  return window.prompt("Save as (full path)", name);
-}
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 window.addEventListener("error", (e) => toast(`UI error: ${e.message}`, true));
@@ -323,6 +319,17 @@ async function renderDetail() {
   });
 }
 
+// "+1y2d-3h" → seconds (a year counts as 365 days)
+function parseShift(s) {
+  const unit = { y: 365 * 86400, d: 86400, h: 3600, m: 60 };
+  let total = 0, sign = 1, any = false;
+  for (const m of (s || "").replace(/\s+/g, "").matchAll(/([+-]?)(\d+)([ydhm])/gi)) {
+    if (m[1]) sign = m[1] === "-" ? -1 : 1;
+    total += sign * +m[2] * unit[m[3].toLowerCase()]; any = true;
+  }
+  return any ? total : 0;
+}
+
 function chipHTML(l) {
   return `<span class="chip ${l.kind}" data-label="${l.id}" title="${esc(KIND_NAMES[l.kind])} — click to search"><b>${esc(l.name)}</b><button class="x" title="Remove">×</button></span>`;
 }
@@ -358,12 +365,21 @@ async function renderBulk(el, ids) {
       <button class="small" id="b-fav">★ Favourite</button><button class="small" id="b-unfav">☆ Unfavourite</button>
       <select id="b-rate"><option value="">Rating…</option>${[0, 1, 2, 3, 4, 5].map((n) => `<option>${n}</option>`).join("")}</select>
     </div>
+    <div class="section"><h4>Fix dates</h4><div class="row" style="margin:0">
+      <input id="b-shift" placeholder="+1y  -3h  +2d  +1y2d3h" style="width:150px"><button class="small" id="b-shift-go">Shift dates</button></div>
+      <p class="small muted">For a camera whose clock was wrong. y = years, d = days, h = hours, m = minutes.</p></div>
     <div class="section row"><button class="danger small" id="b-trash">Move ${num(ids.length)} to trash</button></div>`;
   wireAddLabel(el, ids);
   $("#b-fav").addEventListener("click", async () => { await call("update_files", { ids, update: { favorite: true } }); ids.forEach((id) => { const f = lib.items.find((x) => x.id === id); if (f) f.favorite = true; }); refreshTiles(ids); });
   $("#b-unfav").addEventListener("click", async () => { await call("update_files", { ids, update: { favorite: false } }); ids.forEach((id) => { const f = lib.items.find((x) => x.id === id); if (f) f.favorite = false; }); refreshTiles(ids); });
   $("#b-rate").addEventListener("change", async (e) => { if (e.target.value === "") return; await call("update_files", { ids, update: { rating: +e.target.value } }); toast(`Rated ${ids.length} files`); });
   $("#b-trash").addEventListener("click", () => trashIds(ids));
+  $("#b-shift-go").addEventListener("click", async () => {
+    const secs = parseShift($("#b-shift").value);
+    if (!secs) return toast("Write something like +1y, -3h, +2d or +1y2d3h", true);
+    if (!(await confirmBox(`Shift the date of ${ids.length} files by ${$("#b-shift").value.trim()}?`))) return;
+    const n = await call("shift_dates", { ids, seconds: secs }); toast(`Shifted ${n} dates`); runSearch();
+  });
   // union of labels on the first 300 selected (cheap enough)
   const token = detailToken;
   const seen = new Map();
@@ -591,10 +607,6 @@ $("#trash-empty").addEventListener("click", async () => {
   if (!(await confirmBox("Permanently delete every file in the trash from this disk? This cannot be undone.\n\n(The originals on Google Drive are not affected.)"))) return;
   const r = await call("empty_trash"); toast(`Deleted ${r.moved} files, freed ${bytes(r.bytes)}`); loadTrash();
 });
-$("#trash-list").addEventListener("click", async () => {
-  const p = await pickSave("deleted-files.csv"); if (!p) return;
-  const n = await call("write_trash_list", { path: p }); toast(`Wrote ${n} paths to ${p}`);
-});
 
 // =====================================================================
 // ORGANIZE
@@ -740,9 +752,9 @@ $("#export-form").addEventListener("submit", async (e) => {
   await call("start_export", { options: o });
   showJob("Exporting…");
 });
-$("#exp-xmp").addEventListener("click", async () => {
+$("#exp-lib").addEventListener("click", async () => {
   const dest = $("#export-form").elements.dest.value; if (!dest) return toast("Choose the export folder first", true);
-  const n = await call("refresh_xmp", { dest }); toast(`Updated ${n} XMP sidecars`);
+  const n = await call("write_library", { dest }); toast(`library.json updated (${num(n)} files)`);
 });
 
 // =====================================================================

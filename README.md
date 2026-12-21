@@ -19,11 +19,11 @@ compact, **searchable** family archive.
   `person:mom person:dad place:bahia year:2008..2012 -tag:blurry has:gps sort:date`
   (accent-insensitive: `joao` finds *João*).
 * **Compact export**: an organised copy (`2008/2008-12 Natal/IMG_0001.jpg`)
-  re-encoded as JPEG / H.265, metadata preserved, with **XMP sidecars** holding
-  all your labels, so the work is never locked into this app (digiKam,
-  Lightroom, darktable, Immich, PhotoPrism… read them).
+  re-encoded as JPEG / H.265, metadata preserved, plus **one `library.json`**
+  at the top of the folder holding every file's date, people, places, events,
+  tags, rating and notes, so the work is never locked into this app.
 
-Originals are never modified. The catalog (SQLite) and thumbnails live in the
+Originals are never modified, and Google Drive is never touched. The catalog (SQLite) and thumbnails live in the
 app data folder.
 
 ## The plan (suggested workflow)
@@ -34,9 +34,8 @@ app data folder.
    reading (hashing + thumbnails); later scans are incremental.
 3. **Clean up** — in this order: *System & junk* → *Empty* → *Exact duplicates*
    (one click) → review *Design & Photoshop*, *Tiny images*, *Cache folders* →
-   *Similar photos* (bursts, resized copies). Then *Empty trash*. Use
-   **“Save list for Google Drive”** to get a CSV of what you removed, if you
-   also want to delete those files on Drive.
+   *Similar photos* (bursts, resized copies). Then *Empty trash* (this only
+   deletes from the local Takeout copy; Drive keeps everything).
 4. **Organize** — the biggest wins first:
    * *By folder*: old backups are already grouped (“Natal 2008”) → one click per folder.
    * *Suggested events*: names bursts of photos.
@@ -46,25 +45,41 @@ app data folder.
      already there.
    * Useful searches: `is:untagged`, `-has:people`, `-has:event`, `datesrc:mtime`
      (photos whose date is only the file time — fix those with *edit date*).
+   * Camera clock was wrong? Select those photos (e.g. `camera:"PowerShot A520" year:2003`)
+     and use *Fix dates → Shift* (`+1y`, `-3h`, `+1y2d`).
 5. **Compact export** — pick a destination outside the scanned folder. Re-run
    any time; only new/changed files are processed. After more labelling,
-   *Only refresh XMP sidecars* updates the labels without re-encoding.
+   *Only update library.json* rewrites the library file without re-encoding.
 
 ## Running it
 
-Prerequisites:
+### Windows (the main target)
 
-* [Rust](https://rustup.rs) (stable) and [Node.js](https://nodejs.org) (only for the Tauri CLI)
-* **ffmpeg + ffprobe** on your PATH (video thumbnails/dates, HEIC previews, video compression)
-  — Windows `winget install ffmpeg` · macOS `brew install ffmpeg` · Debian/Ubuntu `apt install ffmpeg`
-* Linux only: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev build-essential`
-  (see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/))
+One-time setup, in PowerShell:
 
-```sh
-npm install          # installs the Tauri CLI
-npm run dev          # run in development
-npm run build        # installer / app bundle in target/release/bundle
+```powershell
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install Rustlang.Rustup
+winget install OpenJS.NodeJS.LTS
+winget install Gyan.FFmpeg
 ```
+
+Close and reopen the terminal (so the new PATH is picked up), then in the project folder:
+
+```powershell
+npm install          # installs the Tauri CLI
+npm run dev          # run the app (first build takes a few minutes)
+npm run build        # makes an installer in target\release\bundle\ (msi / nsis)
+```
+
+WebView2 is already part of Windows 10/11. ffmpeg is optional but needed for
+video thumbnails, video dates and video compression.
+
+### macOS / Linux
+
+Same `npm` commands. Install ffmpeg (`brew install ffmpeg` / `apt install ffmpeg`)
+and, on Linux, `libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev build-essential`
+(see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)).
 
 ### Command-line companion
 
@@ -77,8 +92,30 @@ cargo run --release -p organizer-core --bin organizer-cli -- search 'person:joao
 cargo run --release -p organizer-core --bin organizer-cli -- export "/path/to/Family Photos"
 ```
 
-It uses the app's catalog by default (`--data DIR` or `ORGANIZER_DATA` to change);
-the app honours `ORGANIZER_DATA` too.
+It uses the app's catalog by default (on Windows `%APPDATA%\com.driveorganizer.app`;
+`--data DIR` or `ORGANIZER_DATA` to change); the app honours `ORGANIZER_DATA` too.
+
+## library.json
+
+Written at the top of the export folder after every export:
+
+```json
+{
+  "format": "drive-organizer-library", "version": 1, "generated_at": "2026-12-21T10:00:00",
+  "labels": [ { "id": 7, "kind": "place", "name": "Salvador", "path": ["Brasil", "Bahia", "Salvador"], "lat": -12.97, "lon": -38.5, "files": 4 } ],
+  "files": [ {
+      "path": "2011/2011-01 Viagem Bahia/IMG_1.jpg",
+      "original": "Fotos/Viagem Bahia/IMG_1.jpg",
+      "blake3": "dd17c8…", "taken_at": "2011-01-01T10:00:00", "date_source": "exif",
+      "lat": -12.971, "lon": -38.501, "camera": "Canon PowerShot A520", "width": 1200, "height": 900,
+      "rating": 0, "favorite": false, "notes": "…",
+      "people": ["Vovó Maria"], "places": ["Brasil/Bahia/Salvador"], "events": ["Viagem Bahia 2011"], "tags": ["praia"]
+  } ]
+}
+```
+
+`path` is relative to the folder containing `library.json`, so the folder can
+be moved or copied anywhere (another disk, a NAS, a relative's computer).
 
 ## Search language
 
@@ -116,10 +153,11 @@ ui/               the interface (plain HTML/CSS/JS, no build step)
 * Not decoded natively (thumbnails via ffmpeg instead): HEIC/HEIF/AVIF.
   RAW files use their embedded JPEG preview.
 * PNGs with transparency, GIFs, HEIC and RAW are copied as-is on export.
+* The library file describes one export folder; if you export to a second
+  place, the newest export is the one the catalog remembers.
 
 ## Roadmap ideas
 
 * On-device **face detection + clustering** (ONNX models) to suggest people.
 * **Semantic search** with CLIP embeddings (“birthday cake”, “praia ao pôr do sol”).
 * Map view and offline reverse geocoding for place names.
-* Google Drive API integration (delete trashed files on Drive directly).

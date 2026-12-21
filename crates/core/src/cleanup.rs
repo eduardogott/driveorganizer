@@ -3,8 +3,7 @@
 //! Nothing is ever deleted directly: "trash" moves the file to
 //! `<root>/.organizer-trash/<same path>` and marks it in the catalog. Restore
 //! moves it back. "Empty trash" deletes for real but keeps the catalog row
-//! (status `deleted`) so you can export the list and delete the same files on
-//! Google Drive too.
+//! (status `deleted`) as a record of what was removed.
 
 use crate::db::Catalog;
 use crate::model::FileSummary;
@@ -246,20 +245,6 @@ impl Catalog {
         Ok(rep)
     }
 
-    /// CSV of everything trashed/deleted — use it to delete the same files on Google Drive.
-    pub fn write_trash_list(&self, out: &Path) -> Result<usize> {
-        let mut st = self.conn.prepare("SELECT r.path, f.rel_path, f.size, f.hash, f.status FROM files f JOIN roots r ON r.id=f.root_id WHERE f.status IN ('trashed','deleted') ORDER BY f.rel_path")?;
-        let mut w = String::from("root,path,size,blake3,status\n");
-        let mut n = 0;
-        let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))? {
-            let (root, rel, size, hash, status) = row?;
-            w.push_str(&format!("{},{},{},{},{}\n", q(&root), q(&rel), size, hash.unwrap_or_default(), status));
-            n += 1;
-        }
-        std::fs::write(out, w)?;
-        Ok(n)
-    }
 }
 
 fn remove_empty_dirs(p: &Path) -> bool {

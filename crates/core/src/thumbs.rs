@@ -9,9 +9,23 @@ use std::sync::OnceLock;
 
 pub const THUMB_SIZE: u32 = 360;
 
+/// An external tool (ffmpeg/ffprobe). On Windows, without a console window
+/// popping up for every file.
+pub fn tool(name: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(name);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
 pub fn has_ffmpeg() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
-    *HAS.get_or_init(|| Command::new("ffmpeg").arg("-version").output().map(|o| o.status.success()).unwrap_or(false))
+    *HAS.get_or_init(|| tool("ffmpeg").arg("-version").output().map(|o| o.status.success()).unwrap_or(false))
 }
 
 /// Relative thumbnail path for a content hash: "ab/abcdef….jpg".
@@ -81,7 +95,7 @@ pub fn ffmpeg_thumb(src: &Path, out: &Path, is_video: bool, duration: Option<f64
     }
     let seek = if is_video { duration.map(|d| (d * 0.1).min(3.0)).unwrap_or(1.0) } else { 0.0 };
     let scale = format!("scale={THUMB_SIZE}:{THUMB_SIZE}:force_original_aspect_ratio=decrease");
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = tool("ffmpeg");
     cmd.args(["-v", "error", "-y"]);
     if seek > 0.0 {
         cmd.args(["-ss", &format!("{seek:.2}")]);
@@ -89,7 +103,7 @@ pub fn ffmpeg_thumb(src: &Path, out: &Path, is_video: bool, duration: Option<f64
     let st = cmd.arg("-i").arg(src).args(["-frames:v", "1", "-vf", &scale, "-q:v", "5"]).arg(out).output()?;
     if !st.status.success() || !out.exists() {
         // Some files fail when seeking; retry from the first frame.
-        let st = Command::new("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(src)
+        let st = tool("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(src)
             .args(["-frames:v", "1", "-vf", &scale, "-q:v", "5"]).arg(out).output()?;
         if !st.status.success() || !out.exists() {
             return Err(anyhow!("ffmpeg: {}", String::from_utf8_lossy(&st.stderr).trim()));
