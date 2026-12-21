@@ -14,8 +14,8 @@ compression. Leave it next to the .exe.
 
 Your catalog (labels, thumbnails) is stored in
   %APPDATA%\com.driveorganizer.app
-and everything is also written to library.json at the top of your library
-folder, readable without this app.
+and everything is also written to library.sqlite at the top of your library
+folder, a standard SQLite database readable without this app.
 
 Workflow
   1. Import & scan   - add the folder where you extracted the Takeout

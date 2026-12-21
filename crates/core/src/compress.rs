@@ -95,37 +95,67 @@ struct Job {
 /// What happened to one file.
 enum Done {
     /// Replaced: new relative path, new size, new hash.
-    Replaced { rel: String, size: i64, hash: String },
+    Replaced {
+        rel: String,
+        size: i64,
+        hash: String,
+    },
     /// Not worth it (or not compressible): left untouched.
     Kept,
 }
 
-const JPEGABLE: &[&str] = &["jpg", "jpeg", "jpe", "jfif", "png", "bmp", "tif", "tiff", "webp"];
+const JPEGABLE: &[&str] = &[
+    "jpg", "jpeg", "jpe", "jfif", "png", "bmp", "tif", "tiff", "webp",
+];
 
 fn tmp_path(src: &Path, ext: &str) -> PathBuf {
-    let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     src.with_file_name(format!(".{name}{TMP_MARK}.{ext}"))
 }
 
 fn set_mtime(p: &Path, t: i64) {
     if t > 0 {
         if let Ok(f) = std::fs::File::options().write(true).open(p) {
-            let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64));
+            let _ =
+                f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t as u64));
         }
     }
 }
 
 fn rel_of(root: &Path, p: &Path) -> String {
-    p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
+    p.strip_prefix(root)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Swap `tmp` in for `src`. The final name gets `new_ext`; if that name is
 /// taken by another file, " (2)" etc. is appended.
-fn install(root: &Path, src: &Path, tmp: &Path, new_ext: &str, keep_originals: bool, mtime: i64) -> Result<PathBuf> {
-    let same_ext = src.extension().map(|e| e.to_string_lossy().eq_ignore_ascii_case(new_ext)).unwrap_or(false);
-    let mut fin = if same_ext { src.to_path_buf() } else { src.with_extension(new_ext) };
+fn install(
+    root: &Path,
+    src: &Path,
+    tmp: &Path,
+    new_ext: &str,
+    keep_originals: bool,
+    mtime: i64,
+) -> Result<PathBuf> {
+    let same_ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().eq_ignore_ascii_case(new_ext))
+        .unwrap_or(false);
+    let mut fin = if same_ext {
+        src.to_path_buf()
+    } else {
+        src.with_extension(new_ext)
+    };
     if !same_ext {
-        let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
         let mut n = 2;
         while fin.exists() {
             fin = src.with_file_name(format!("{stem} ({n}).{new_ext}"));
@@ -134,14 +164,17 @@ fn install(root: &Path, src: &Path, tmp: &Path, new_ext: &str, keep_originals: b
     }
     // 1. move (or delete) the original
     if keep_originals {
-        let dst = root.join(ORIGINALS_DIR).join(src.strip_prefix(root).unwrap_or(src));
+        let dst = root
+            .join(ORIGINALS_DIR)
+            .join(src.strip_prefix(root).unwrap_or(src));
         if let Some(p) = dst.parent() {
             std::fs::create_dir_all(p)?;
         }
         if dst.exists() {
             std::fs::remove_file(&dst)?;
         }
-        std::fs::rename(src, &dst).with_context(|| format!("moving original to {}", dst.display()))?;
+        std::fs::rename(src, &dst)
+            .with_context(|| format!("moving original to {}", dst.display()))?;
     } else {
         std::fs::remove_file(src)?;
     }
@@ -157,7 +190,9 @@ fn compress_photo(j: &Job, o: &CompressOptions) -> Result<Done> {
         return Ok(Done::Kept);
     }
     let bytes = std::fs::read(&src)?;
-    let Ok(img) = image::load_from_memory(&bytes) else { return Ok(Done::Kept) };
+    let Ok(img) = image::load_from_memory(&bytes) else {
+        return Ok(Done::Kept);
+    };
     if has_real_alpha(&img) {
         return Ok(Done::Kept); // logos/graphics with transparency: JPEG would ruin them
     }
@@ -167,9 +202,11 @@ fn compress_photo(j: &Job, o: &CompressOptions) -> Result<Done> {
         img
     };
     let mut enc = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut enc, o.jpeg_quality.clamp(40, 100)).encode_image(&img.to_rgb8())?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut enc, o.jpeg_quality.clamp(40, 100))
+        .encode_image(&img.to_rgb8())?;
     let (exif, icc) = read_meta_segments(&bytes, &j.ext);
-    let mut jpeg = img_parts::jpeg::Jpeg::from_bytes(enc.into()).map_err(|e| anyhow!("jpeg: {e}"))?;
+    let mut jpeg =
+        img_parts::jpeg::Jpeg::from_bytes(enc.into()).map_err(|e| anyhow!("jpeg: {e}"))?;
     if exif.is_some() {
         jpeg.set_exif(exif);
     }
@@ -187,7 +224,11 @@ fn compress_photo(j: &Job, o: &CompressOptions) -> Result<Done> {
     std::fs::write(&tmp, &data)?;
     let hash = blake3::hash(&data).to_hex().to_string();
     match install(&j.root, &src, &tmp, "jpg", o.keep_originals, j.mtime) {
-        Ok(fin) => Ok(Done::Replaced { rel: rel_of(&j.root, &fin), size: data.len() as i64, hash }),
+        Ok(fin) => Ok(Done::Replaced {
+            rel: rel_of(&j.root, &fin),
+            size: data.len() as i64,
+            hash,
+        }),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             Err(e)
@@ -196,7 +237,18 @@ fn compress_photo(j: &Job, o: &CompressOptions) -> Result<Done> {
 }
 
 fn probe_duration(p: &Path) -> Option<f64> {
-    let out = tool("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(p).output().ok()?;
+    let out = tool("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(p)
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
@@ -216,8 +268,26 @@ fn compress_video(j: &Job, o: &CompressOptions) -> Result<Done> {
         let s = o.video_max_short_side;
         cmd.args(["-vf", &format!("scale=w='if(gt(iw\\,ih)\\,-2\\,min({s}\\,iw))':h='if(gt(iw\\,ih)\\,min({s}\\,ih)\\,-2)'")]);
     }
-    cmd.args(["-c:v", "libx265", "-crf", &o.video_crf.to_string(), "-preset", "medium", "-tag:v", "hvc1", "-pix_fmt", "yuv420p"]);
-    cmd.args(["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart+use_metadata_tags"]);
+    cmd.args([
+        "-c:v",
+        "libx265",
+        "-crf",
+        &o.video_crf.to_string(),
+        "-preset",
+        "medium",
+        "-tag:v",
+        "hvc1",
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+    cmd.args([
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart+use_metadata_tags",
+    ]);
     cmd.arg(&tmp);
     let res = cmd.output()?;
     let cleanup = |e: anyhow::Error| -> Result<Done> {
@@ -225,7 +295,13 @@ fn compress_video(j: &Job, o: &CompressOptions) -> Result<Done> {
         Err(e)
     };
     if !res.status.success() {
-        return cleanup(anyhow!("ffmpeg: {}", String::from_utf8_lossy(&res.stderr).lines().last().unwrap_or("failed")));
+        return cleanup(anyhow!(
+            "ffmpeg: {}",
+            String::from_utf8_lossy(&res.stderr)
+                .lines()
+                .last()
+                .unwrap_or("failed")
+        ));
     }
     let new_size = std::fs::metadata(&tmp)?.len() as i64;
     if new_size as f64 > j.size as f64 * o.max_ratio_percent as f64 / 100.0 {
@@ -235,7 +311,9 @@ fn compress_video(j: &Job, o: &CompressOptions) -> Result<Done> {
     // sanity check: same length as the original (±1.5 s)
     if let (Some(a), Some(b)) = (probe_duration(&src), probe_duration(&tmp)) {
         if (a - b).abs() > 1.5 {
-            return cleanup(anyhow!("re-encoded video is {b:.1}s long, original {a:.1}s — kept the original"));
+            return cleanup(anyhow!(
+                "re-encoded video is {b:.1}s long, original {a:.1}s — kept the original"
+            ));
         }
     }
     let hash = {
@@ -244,7 +322,11 @@ fn compress_video(j: &Job, o: &CompressOptions) -> Result<Done> {
         h.finalize().to_hex().to_string()
     };
     match install(&j.root, &src, &tmp, "mp4", o.keep_originals, j.mtime) {
-        Ok(fin) => Ok(Done::Replaced { rel: rel_of(&j.root, &fin), size: new_size, hash }),
+        Ok(fin) => Ok(Done::Replaced {
+            rel: rel_of(&j.root, &fin),
+            size: new_size,
+            hash,
+        }),
         Err(e) => cleanup(e),
     }
 }
@@ -255,13 +337,26 @@ impl Catalog {
         let ids = self.search_ids(&format!("{query} is:uncompressed"))?;
         let mut size = 0;
         for chunk in ids.chunks(500) {
-            let list = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-            size += self.conn.query_row(&format!("SELECT COALESCE(SUM(size),0) FROM files WHERE id IN ({list})"), [], |r| r.get::<_, i64>(0))?;
+            let list = chunk
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            size += self.conn.query_row(
+                &format!("SELECT COALESCE(SUM(size),0) FROM files WHERE id IN ({list})"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )?;
         }
         Ok((ids.len() as i64, size))
     }
 
-    pub fn compress(&self, o: &CompressOptions, cancel: &CancelFlag, progress: ProgressFn) -> Result<CompressReport> {
+    pub fn compress(
+        &self,
+        o: &CompressOptions,
+        cancel: &CancelFlag,
+        progress: ProgressFn,
+    ) -> Result<CompressReport> {
         let mut rep = CompressReport::default();
         let ids = self.search_ids(&format!("{} is:uncompressed", o.query))?;
         let mut jobs = vec![];
@@ -283,11 +378,20 @@ impl Catalog {
                     continue;
                 }
             }
-            jobs.push(Job { id, root: PathBuf::from(root), rel, kind, ext, size, mtime });
+            jobs.push(Job {
+                id,
+                root: PathBuf::from(root),
+                rel,
+                kind,
+                ext,
+                size,
+                mtime,
+            });
         }
         let total = jobs.len() as u64;
         let mut done = 0u64;
-        let (videos, stills): (Vec<Job>, Vec<Job>) = jobs.into_iter().partition(|j| j.kind == "video");
+        let (videos, stills): (Vec<Job>, Vec<Job>) =
+            jobs.into_iter().partition(|j| j.kind == "video");
         let mut stills = stills.into_iter();
         loop {
             let batch: Vec<Job> = stills.by_ref().take(48).collect();
@@ -298,24 +402,46 @@ impl Catalog {
                 rep.cancelled = true;
                 break;
             }
-            let results: Vec<Result<Done>> = batch.par_iter().map(|j| compress_photo(j, o)).collect();
+            let results: Vec<Result<Done>> =
+                batch.par_iter().map(|j| compress_photo(j, o)).collect();
             for (j, r) in batch.iter().zip(results) {
                 self.record_compression(&mut rep, j, r)?;
             }
             done += batch.len() as u64;
-            progress(Progress { job: "compress".into(), phase: "photos".into(), done, total, current: batch.last().map(|j| j.rel.clone()), message: None });
+            progress(Progress {
+                job: "compress".into(),
+                phase: "photos".into(),
+                done,
+                total,
+                current: batch.last().map(|j| j.rel.clone()),
+                message: None,
+            });
         }
         for j in videos {
             if cancel.is_cancelled() {
                 rep.cancelled = true;
                 break;
             }
-            progress(Progress { job: "compress".into(), phase: "videos".into(), done, total, current: Some(j.rel.clone()), message: None });
+            progress(Progress {
+                job: "compress".into(),
+                phase: "videos".into(),
+                done,
+                total,
+                current: Some(j.rel.clone()),
+                message: None,
+            });
             let r = compress_video(&j, o);
             self.record_compression(&mut rep, &j, r)?;
             done += 1;
         }
-        progress(Progress { job: "compress".into(), phase: "done".into(), done, total, current: None, message: None });
+        progress(Progress {
+            job: "compress".into(),
+            phase: "done".into(),
+            done,
+            total,
+            current: None,
+            message: None,
+        });
         Ok(rep)
     }
 
@@ -376,7 +502,10 @@ impl Catalog {
     }
 }
 
-fn read_meta_segments(bytes: &[u8], ext: &str) -> (Option<img_parts::Bytes>, Option<img_parts::Bytes>) {
+fn read_meta_segments(
+    bytes: &[u8],
+    ext: &str,
+) -> (Option<img_parts::Bytes>, Option<img_parts::Bytes>) {
     let b = img_parts::Bytes::copy_from_slice(bytes);
     match ext {
         "jpg" | "jpeg" | "jpe" | "jfif" => match img_parts::jpeg::Jpeg::from_bytes(b) {
@@ -424,7 +553,9 @@ mod tests {
         // a high-quality "camera" JPEG and a PNG photo
         {
             let mut f = std::fs::File::create(lib.join("Fotos/cam.jpg")).unwrap();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 100).encode_image(&noisy(1200, 900)).unwrap();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 100)
+                .encode_image(&noisy(1200, 900))
+                .unwrap();
         }
         noisy(800, 600).save(lib.join("Fotos/scan.png")).unwrap();
 
@@ -436,16 +567,38 @@ mod tests {
         cat.assign_query("name:scan", l.id).unwrap();
 
         let dump = |cat: &Catalog| -> String {
-            let mut st = cat.conn.prepare("SELECT rel_path, kind, size, status, error, compressed_at FROM files").unwrap();
+            let mut st = cat
+                .conn
+                .prepare("SELECT rel_path, kind, size, status, error, compressed_at FROM files")
+                .unwrap();
             let rows: Vec<String> = st
-                .query_map([], |r| Ok(format!("{:?}", (r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?))))
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{:?}",
+                        (
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, Option<i64>>(5)?
+                        )
+                    ))
+                })
                 .unwrap()
                 .map(|x| x.unwrap())
                 .collect();
             rows.join("\n")
         };
-        assert_eq!(cat.search_ids("type:media is:uncompressed").unwrap().len(), 2, "catalog:\n{}", dump(&cat));
-        let r = cat.compress(&CompressOptions::default(), &CancelFlag::new(), &none).unwrap();
+        assert_eq!(
+            cat.search_ids("type:media is:uncompressed").unwrap().len(),
+            2,
+            "catalog:\n{}",
+            dump(&cat)
+        );
+        let r = cat
+            .compress(&CompressOptions::default(), &CancelFlag::new(), &none)
+            .unwrap();
         assert_eq!(r.replaced, 2, "{r:?}\ncatalog:\n{}", dump(&cat));
         assert!(r.bytes_after < r.bytes_before);
         assert!(lib.join("Fotos/scan.jpg").exists() && !lib.join("Fotos/scan.png").exists());
@@ -454,13 +607,72 @@ mod tests {
         let found = cat.search("person:vovo", 0, 10).unwrap();
         assert_eq!(found.items[0].rel_path, "Fotos/scan.jpg");
         // second run: nothing left to do; rescan: nothing changed
-        assert_eq!(cat.compress(&CompressOptions::default(), &CancelFlag::new(), &none).unwrap().processed, 0);
-        let s = crate::scan::scan_root(&cat, root, &Default::default(), &CancelFlag::new(), &none).unwrap();
+        assert_eq!(
+            cat.compress(&CompressOptions::default(), &CancelFlag::new(), &none)
+                .unwrap()
+                .processed,
+            0
+        );
+        let s = crate::scan::scan_root(&cat, root, &Default::default(), &CancelFlag::new(), &none)
+            .unwrap();
         assert_eq!((s.new_or_changed, s.missing), (0, 0));
-        // library.json
+        // birth date + age search
+        let vovo = cat
+            .labels(Some(crate::model::LabelKind::Person))
+            .unwrap()
+            .into_iter()
+            .find(|l| l.name == "Vovó")
+            .unwrap();
+        let taken = cat.search("person:vovo", 0, 1).unwrap().items[0]
+            .taken_at
+            .unwrap();
+        let year: i64 = chrono::DateTime::from_timestamp(taken, 0)
+            .unwrap()
+            .format("%Y")
+            .to_string()
+            .parse()
+            .unwrap();
+        let patch = crate::labels::LabelPatch {
+            birth_date: Some(format!("{}-1-1", year - 70)),
+            ..Default::default()
+        };
+        cat.update_label(vovo.id, &patch).unwrap();
+        assert_eq!(
+            cat.label(vovo.id).unwrap().birth_date.as_deref(),
+            Some(format!("{}-01-01", year - 70).as_str())
+        );
+        assert_eq!(cat.search("person:vovo age:70", 0, 10).unwrap().total, 1);
+        assert_eq!(cat.search("age:60..80", 0, 10).unwrap().total, 1);
+        assert_eq!(cat.search("person:vovo age:<70", 0, 10).unwrap().total, 0);
+        assert!(cat
+            .update_label(
+                vovo.id,
+                &crate::labels::LabelPatch {
+                    birth_date: Some("soon".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err());
+        // library.sqlite
+        std::fs::write(lib.join("library.json"), "{}").unwrap();
         cat.write_libraries().unwrap();
-        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(lib.join("library.json")).unwrap()).unwrap();
-        assert_eq!(j["files"].as_array().unwrap().len(), 2);
+        assert!(!lib.join("library.json").exists());
+        let l = rusqlite::Connection::open(lib.join("library.sqlite")).unwrap();
+        let n: i64 = l
+            .query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2);
+        let (who, age): (String, i64) = l
+            .query_row("SELECT person, age FROM people_in_photos", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((who.as_str(), age), ("Vovó", 70));
+        drop(l);
+        // a rescan ignores library.sqlite
+        let s = crate::scan::scan_root(&cat, root, &Default::default(), &CancelFlag::new(), &none)
+            .unwrap();
+        assert_eq!(s.new_or_changed, 0);
         // delete originals
         assert_eq!(cat.delete_originals().unwrap().files, 2);
         assert!(!lib.join(ORIGINALS_DIR).exists());

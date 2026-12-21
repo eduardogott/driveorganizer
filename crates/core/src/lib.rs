@@ -8,8 +8,8 @@
 
 pub mod cleanup;
 pub mod cluster;
-pub mod db;
 pub mod compress;
+pub mod db;
 pub mod fold;
 pub mod kind;
 pub mod labels;

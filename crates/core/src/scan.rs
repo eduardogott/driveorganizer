@@ -35,7 +35,11 @@ pub struct ScanOptions {
 
 impl Default for ScanOptions {
     fn default() -> Self {
-        ScanOptions { thumbnails: true, perceptual: true, force: false }
+        ScanOptions {
+            thumbnails: true,
+            perceptual: true,
+            force: false,
+        }
     }
 }
 
@@ -77,7 +81,13 @@ fn rel_string(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &CancelFlag, progress: ProgressFn) -> Result<ScanReport> {
+pub fn scan_root(
+    cat: &Catalog,
+    root_id: i64,
+    opts: &ScanOptions,
+    cancel: &CancelFlag,
+    progress: ProgressFn,
+) -> Result<ScanReport> {
     let root = cat.root_path(root_id)?;
     let mut report = ScanReport::default();
     let scan_id = now();
@@ -86,7 +96,9 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
     let mut existing: HashMap<String, (i64, i64, bool)> = HashMap::new(); // rel -> (size, mtime, has_thumb)
     {
         let mut st = cat.conn.prepare("SELECT rel_path, size, mtime, thumb IS NOT NULL OR kind NOT IN ('image','raw','video') OR error IS NOT NULL OR size=0 FROM files WHERE root_id=?1 AND status<>'trashed'")?;
-        let rows = st.query_map([root_id], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+        let rows = st.query_map([root_id], |r| {
+            Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+        })?;
         for r in rows {
             let (k, v) = r?;
             existing.insert(k, v);
@@ -96,10 +108,18 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
     let mut pending = Vec::new();
     let mut sidecars: HashMap<String, SidecarIndex> = HashMap::new();
     let mut unchanged: Vec<String> = Vec::new();
-    let walker = walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|e| {
-        let n = e.file_name().to_string_lossy();
-        !(e.file_type().is_dir() && (n == TRASH_DIR || n == ORIGINALS_DIR || n == ".git" || n == "$RECYCLE.BIN" || n == "System Volume Information"))
-    });
+    let walker = walkdir::WalkDir::new(&root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let n = e.file_name().to_string_lossy();
+            !(e.file_type().is_dir()
+                && (n == TRASH_DIR
+                    || n == ORIGINALS_DIR
+                    || n == ".git"
+                    || n == "$RECYCLE.BIN"
+                    || n == "System Volume Information"))
+        });
     for entry in walker {
         if cancel.is_cancelled() {
             report.cancelled = true;
@@ -113,11 +133,13 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
             continue;
         }
         let abs = entry.path().to_path_buf();
-        let Ok(relp) = abs.strip_prefix(&root) else { continue };
+        let Ok(relp) = abs.strip_prefix(&root) else {
+            continue;
+        };
         let rel = rel_string(relp);
         let name = entry.file_name().to_string_lossy().to_string();
         let dir = relp.parent().map(rel_string).unwrap_or_default();
-        if name.contains(TMP_MARK) || (dir.is_empty() && (name == crate::library::LIBRARY_FILE || name.starts_with("library.json"))) {
+        if name.contains(TMP_MARK) || (dir.is_empty() && name.starts_with("library.")) {
             continue;
         }
         if is_takeout_sidecar(&name) {
@@ -140,7 +162,14 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
             .unwrap_or(0);
         report.seen += 1;
         if report.seen % 500 == 0 {
-            progress(Progress { job: "scan".into(), phase: "listing".into(), done: report.seen, total: 0, current: Some(rel.clone()), message: None });
+            progress(Progress {
+                job: "scan".into(),
+                phase: "listing".into(),
+                done: report.seen,
+                total: 0,
+                current: Some(rel.clone()),
+                message: None,
+            });
         }
         if !opts.force {
             if let Some((s, m, has_thumb)) = existing.get(&rel) {
@@ -150,7 +179,15 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
                 }
             }
         }
-        pending.push(Pending { rel, dir, name, abs, size, mtime, sidecar: None });
+        pending.push(Pending {
+            rel,
+            dir,
+            name,
+            abs,
+            size,
+            mtime,
+            sidecar: None,
+        });
     }
     for p in pending.iter_mut() {
         if let Some(idx) = sidecars.get(&p.dir) {
@@ -163,7 +200,8 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
     {
         let tx = cat.conn.unchecked_transaction()?;
         {
-            let mut st = tx.prepare("UPDATE files SET seen_scan=?1 WHERE root_id=?2 AND rel_path=?3")?;
+            let mut st =
+                tx.prepare("UPDATE files SET seen_scan=?1 WHERE root_id=?2 AND rel_path=?3")?;
             for rel in &unchanged {
                 st.execute(params![scan_id, root_id, rel])?;
             }
@@ -185,7 +223,10 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
             report.cancelled = true;
             break;
         }
-        let processed: Vec<Processed> = items.into_par_iter().map(|p| process(p, opts, &thumbs_dir)).collect();
+        let processed: Vec<Processed> = items
+            .into_par_iter()
+            .map(|p| process(p, opts, &thumbs_dir))
+            .collect();
         let tx = cat.conn.unchecked_transaction()?;
         for pr in &processed {
             if pr.error.is_some() {
@@ -214,14 +255,30 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
         )? as u64;
         cat.conn.execute("UPDATE files SET status='active' WHERE root_id=?1 AND status='missing' AND seen_scan=?2", params![root_id, scan_id])?;
     }
-    progress(Progress { job: "scan".into(), phase: "done".into(), done, total, current: None, message: Some(format!("{report:?}")) });
+    progress(Progress {
+        job: "scan".into(),
+        phase: "done".into(),
+        done,
+        total,
+        current: None,
+        message: Some(format!("{report:?}")),
+    });
     Ok(report)
 }
 
 fn process(p: Pending, opts: &ScanOptions, thumbs_dir: &Path) -> Processed {
     let kind = classify(&p.name);
     let ext = extension_of(&p.name);
-    let mut out = Processed { kind, ext, hash: None, phash: None, meta: MediaMeta::default(), thumb: None, error: None, p };
+    let mut out = Processed {
+        kind,
+        ext,
+        hash: None,
+        phash: None,
+        meta: MediaMeta::default(),
+        thumb: None,
+        error: None,
+        p,
+    };
     if let Err(e) = process_inner(&mut out, opts, thumbs_dir) {
         out.error = Some(e.to_string());
     }
@@ -269,7 +326,11 @@ fn process_inner(out: &mut Processed, opts: &ScanOptions, thumbs_dir: &Path) -> 
         Kind::Image | Kind::Raw => {
             let bytes = bytes.unwrap_or_default();
             meta::read_exif(&bytes, &mut out.meta);
-            let decoded = if out.kind == Kind::Raw { thumbs::decode_raw_preview(&bytes) } else { thumbs::decode(&bytes) };
+            let decoded = if out.kind == Kind::Raw {
+                thumbs::decode_raw_preview(&bytes)
+            } else {
+                thumbs::decode(&bytes)
+            };
             match decoded {
                 Ok(img) => {
                     if out.kind == Kind::Image || out.meta.width.is_none() {
@@ -277,12 +338,17 @@ fn process_inner(out: &mut Processed, opts: &ScanOptions, thumbs_dir: &Path) -> 
                         out.meta.height = Some(img.height());
                     }
                     if opts.perceptual {
-                        out.phash = Some(crate::phash::dhash(&thumbs::orient(img.thumbnail(64, 64), out.meta.orientation)));
+                        out.phash = Some(crate::phash::dhash(&thumbs::orient(
+                            img.thumbnail(64, 64),
+                            out.meta.orientation,
+                        )));
                     }
                     if opts.thumbnails {
                         let rel = thumbs::thumb_rel(&hash);
                         let path = thumbs_dir.join(&rel);
-                        if path.exists() || thumbs::save_thumb(&img, out.meta.orientation, &path).is_ok() {
+                        if path.exists()
+                            || thumbs::save_thumb(&img, out.meta.orientation, &path).is_ok()
+                        {
                             out.thumb = Some(rel);
                         }
                     }
@@ -292,7 +358,9 @@ fn process_inner(out: &mut Processed, opts: &ScanOptions, thumbs_dir: &Path) -> 
                     if opts.thumbnails {
                         let rel = thumbs::thumb_rel(&hash);
                         let path = thumbs_dir.join(&rel);
-                        if path.exists() || thumbs::ffmpeg_thumb(&out.p.abs, &path, false, None).is_ok() {
+                        if path.exists()
+                            || thumbs::ffmpeg_thumb(&out.p.abs, &path, false, None).is_ok()
+                        {
                             out.thumb = Some(rel);
                             if opts.perceptual {
                                 if let Ok(t) = image::open(&path) {
@@ -311,7 +379,9 @@ fn process_inner(out: &mut Processed, opts: &ScanOptions, thumbs_dir: &Path) -> 
             if opts.thumbnails {
                 let rel = thumbs::thumb_rel(&hash);
                 let path = thumbs_dir.join(&rel);
-                if path.exists() || thumbs::ffmpeg_thumb(&out.p.abs, &path, true, out.meta.duration).is_ok() {
+                if path.exists()
+                    || thumbs::ffmpeg_thumb(&out.p.abs, &path, true, out.meta.duration).is_ok()
+                {
                     out.thumb = Some(rel);
                 }
             }
@@ -322,7 +392,12 @@ fn process_inner(out: &mut Processed, opts: &ScanOptions, thumbs_dir: &Path) -> 
 }
 
 /// Insert/update one file. Returns how many person labels were imported from sidecars.
-fn write_file(tx: &rusqlite::Transaction, root_id: i64, scan_id: i64, pr: &Processed) -> Result<u64> {
+fn write_file(
+    tx: &rusqlite::Transaction,
+    root_id: i64,
+    scan_id: i64,
+    pr: &Processed,
+) -> Result<u64> {
     let m = &pr.meta;
     tx.execute(
         "INSERT INTO files(root_id, rel_path, dir, file_name, ext, kind, size, mtime, hash, phash, width, height, duration,
@@ -348,16 +423,28 @@ fn write_file(tx: &rusqlite::Transaction, root_id: i64, scan_id: i64, pr: &Proce
     if m.people.is_empty() {
         return Ok(0);
     }
-    let file_id: i64 = tx.query_row("SELECT id FROM files WHERE root_id=?1 AND rel_path=?2", params![root_id, pr.p.rel], |r| r.get(0))?;
+    let file_id: i64 = tx.query_row(
+        "SELECT id FROM files WHERE root_id=?1 AND rel_path=?2",
+        params![root_id, pr.p.rel],
+        |r| r.get(0),
+    )?;
     let mut n = 0;
     for person in &m.people {
         let label_id = crate::labels::ensure_label_tx(tx, crate::LabelKind::Person, person)?;
-        n += tx.execute("INSERT OR IGNORE INTO file_labels(file_id, label_id, source) VALUES (?1,?2,'sidecar')", params![file_id, label_id])? as u64;
+        n += tx.execute(
+            "INSERT OR IGNORE INTO file_labels(file_id, label_id, source) VALUES (?1,?2,'sidecar')",
+            params![file_id, label_id],
+        )? as u64;
     }
     Ok(n)
 }
 
-pub fn scan_all(cat: &Catalog, opts: &ScanOptions, cancel: &CancelFlag, progress: ProgressFn) -> Result<Vec<(i64, ScanReport)>> {
+pub fn scan_all(
+    cat: &Catalog,
+    opts: &ScanOptions,
+    cancel: &CancelFlag,
+    progress: ProgressFn,
+) -> Result<Vec<(i64, ScanReport)>> {
     let mut out = vec![];
     for r in cat.roots()? {
         let rep = scan_root(cat, r.id, opts, cancel, progress)?;

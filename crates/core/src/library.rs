@@ -1,92 +1,93 @@
-//! One portable file describing the whole library: `library.json` at the top
-//! of each library folder. Every photo/video with its date, place,
-//! people, events, tags, rating and notes, plus the label hierarchy — readable
-//! by anything (a text editor, Python, Excel's JSON import) without this app.
+//! One portable file describing the whole library: `library.sqlite` at the top
+//! of each library folder. Every photo/video with its date, place, people,
+//! events, tags, rating and notes, plus the label hierarchy and people's birth
+//! dates. It is a plain SQLite database, so it opens without this app in
+//! DB Browser for SQLite, Python, Excel (via ODBC), DBeaver, the sqlite3 shell…
+//!
+//! Ready-made views:
+//! * `photos` — one row per file with people/places/events/tags as text.
+//! * `people_in_photos` — one row per (person, file) with the person's age.
 
 use crate::db::{now, Catalog};
-use anyhow::Result;
-use serde::Serialize;
-use std::collections::HashMap;
-use std::io::Write;
+use anyhow::{Context, Result};
+use rusqlite::params;
 
-pub const LIBRARY_FILE: &str = "library.json";
+pub const LIBRARY_FILE: &str = "library.sqlite";
+/// Older versions wrote this; it is removed when library.sqlite is written.
+const OLD_LIBRARY_FILE: &str = "library.json";
 
-#[derive(Serialize)]
-struct LibraryDoc<'a> {
-    format: &'static str,
-    version: u32,
-    generated_at: String,
-    generator: String,
-    notes: &'static str,
-    labels: Vec<LabelOut>,
-    files: &'a [FileOut],
-}
+const SCHEMA: &str = r#"
+CREATE TABLE lib.info (key TEXT PRIMARY KEY, value TEXT);
 
-#[derive(Serialize)]
-struct LabelOut {
-    id: i64,
-    kind: String,
-    name: String,
-    /// Full hierarchy, e.g. ["Brasil", "Bahia", "Salvador"].
-    path: Vec<String>,
-    parent_id: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lat: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lon: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    start: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    end: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    notes: Option<String>,
-    files: i64,
-}
+CREATE TABLE lib.labels (
+    id         INTEGER PRIMARY KEY,
+    kind       TEXT NOT NULL,          -- person | place | event | tag
+    name       TEXT NOT NULL,
+    full_name  TEXT NOT NULL,          -- with the hierarchy: 'Brasil/Bahia/Salvador'
+    parent_id  INTEGER,
+    birth_date TEXT,                   -- people: '1950', '1950-03' or '1950-03-21'
+    lat REAL, lon REAL,                -- places
+    start_at TEXT, end_at TEXT,        -- events (local time)
+    notes      TEXT
+);
 
-#[derive(Serialize)]
-pub struct FileOut {
-    /// Path relative to the folder holding library.json, always with "/".
-    path: String,
-    kind: String,
-    size: i64,
-    /// BLAKE3 of the file as it is now.
-    blake3: Option<String>,
-    /// Set when the file was compressed: its size and BLAKE3 before that
-    /// (i.e. of the original that is still on Google Drive).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    original_size: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    original_blake3: Option<String>,
-    /// Local time the photo was taken (cameras store no time zone).
-    taken_at: Option<String>,
-    /// Where the date came from: exif, sidecar, video, filename, manual, mtime.
-    date_source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lat: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lon: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    camera: Option<String>,
-    width: Option<i64>,
-    height: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    duration: Option<f64>,
-    rating: i64,
-    favorite: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    notes: Option<String>,
-    people: Vec<String>,
-    places: Vec<String>,
-    events: Vec<String>,
-    tags: Vec<String>,
-}
+CREATE TABLE lib.files (
+    id            INTEGER PRIMARY KEY,
+    path          TEXT NOT NULL UNIQUE, -- relative to this file's folder, '/' separated
+    kind          TEXT NOT NULL,        -- image | raw | video
+    size          INTEGER NOT NULL,
+    blake3        TEXT,
+    original_size   INTEGER,            -- set when compressed: the original still on Google Drive
+    original_blake3 TEXT,
+    taken_at      TEXT,                 -- 'YYYY-MM-DD HH:MM:SS', local camera time
+    date_source   TEXT,                 -- exif | sidecar | video | filename | manual | mtime
+    lat REAL, lon REAL,
+    camera        TEXT,
+    width INTEGER, height INTEGER,
+    duration      REAL,
+    rating        INTEGER NOT NULL DEFAULT 0,
+    favorite      INTEGER NOT NULL DEFAULT 0,
+    notes         TEXT
+);
 
-fn iso(t: Option<i64>) -> Option<String> {
-    t.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.format("%Y-%m-%dT%H:%M:%S").to_string())
-}
+CREATE TABLE lib.file_labels (
+    file_id  INTEGER NOT NULL REFERENCES files(id),
+    label_id INTEGER NOT NULL REFERENCES labels(id),
+    PRIMARY KEY (file_id, label_id)
+) WITHOUT ROWID;
+CREATE INDEX lib.file_labels_label ON file_labels(label_id);
+CREATE INDEX lib.files_taken ON files(taken_at);
+"#;
+
+// Views are created inside the library file itself (no `lib.` prefix allowed),
+// so they must use only built-in SQL.
+const VIEWS: &str = r#"
+CREATE VIEW photos AS
+SELECT f.*,
+  (SELECT group_concat(l.full_name, ', ') FROM file_labels x JOIN labels l ON l.id=x.label_id WHERE x.file_id=f.id AND l.kind='person') AS people,
+  (SELECT group_concat(l.full_name, ', ') FROM file_labels x JOIN labels l ON l.id=x.label_id WHERE x.file_id=f.id AND l.kind='place')  AS places,
+  (SELECT group_concat(l.full_name, ', ') FROM file_labels x JOIN labels l ON l.id=x.label_id WHERE x.file_id=f.id AND l.kind='event')  AS events,
+  (SELECT group_concat(l.full_name, ', ') FROM file_labels x JOIN labels l ON l.id=x.label_id WHERE x.file_id=f.id AND l.kind='tag')    AS tags
+FROM files f;
+
+-- Age in whole years on the day of the photo. Year-only birth dates count
+-- from 1 July, year-month ones from the 15th.
+CREATE VIEW people_in_photos AS
+SELECT p.id AS person_id, p.name AS person, p.birth_date, f.id AS file_id, f.path, f.taken_at,
+  CASE WHEN p.birth_date IS NULL OR f.taken_at IS NULL THEN NULL ELSE
+    CAST(substr(f.taken_at, 1, 4) AS INTEGER) - CAST(substr(p.birth_date, 1, 4) AS INTEGER)
+    - (substr(f.taken_at, 6, 5) < CASE length(p.birth_date)
+                                    WHEN 4 THEN '07-01'
+                                    WHEN 7 THEN substr(p.birth_date, 6, 2) || '-15'
+                                    ELSE substr(p.birth_date, 6, 5) END)
+  END AS age
+FROM file_labels x
+JOIN labels p ON p.id = x.label_id AND p.kind = 'person'
+JOIN files f ON f.id = x.file_id;
+"#;
 
 impl Catalog {
-    /// Write `library.json` at the top of every library folder.
+    /// Write `library.sqlite` at the top of every library folder.
     pub fn write_libraries(&self) -> Result<usize> {
         let mut n = 0;
         for r in self.roots()? {
@@ -95,136 +96,86 @@ impl Catalog {
         Ok(n)
     }
 
-    /// Write `<root>/library.json` describing every photo/video in that folder.
-    /// Written to a temp file first, then renamed, so a crash never leaves a
-    /// half-written library.
+    /// Write `<root>/library.sqlite` describing every photo/video in that
+    /// folder. Built in a temp file first, then renamed over the old one, so a
+    /// crash never leaves a half-written library.
     pub fn write_library(&self, root_id: i64) -> Result<usize> {
         let dest = self.root_path(root_id)?;
-        let media = "f.root_id=?1 AND f.status='active' AND f.kind IN ('image','raw','video')";
-        // labels with full paths
-        let mut st = self.conn.prepare(&format!(
-            "SELECT l.id, l.kind, l.name, l.parent_id, l.lat, l.lon, l.start_at, l.end_at, l.notes,
-                    (SELECT COUNT(*) FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE fl.label_id=l.id AND {media})
-             FROM labels l ORDER BY l.kind, l.name_fold"
-        ))?;
-        #[allow(clippy::type_complexity)]
-        let rows: Vec<(i64, String, String, Option<i64>, Option<f64>, Option<f64>, Option<i64>, Option<i64>, Option<String>, i64)> = st
-            .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))?
-            .collect::<Result<_, _>>()?;
-        let by_id: HashMap<i64, (String, Option<i64>)> = rows.iter().map(|r| (r.0, (r.2.clone(), r.3))).collect();
-        let path_of = |id: i64| -> Vec<String> {
-            let mut p = vec![];
-            let mut cur = Some(id);
-            while let Some(c) = cur {
-                if p.len() > 32 {
-                    break;
-                }
-                match by_id.get(&c) {
-                    Some((n, parent)) => {
-                        p.insert(0, n.clone());
-                        cur = *parent;
-                    }
-                    None => break,
-                }
-            }
-            p
-        };
-        let labels: Vec<LabelOut> = rows
-            .iter()
-            .map(|r| LabelOut {
-                id: r.0,
-                kind: r.1.clone(),
-                name: r.2.clone(),
-                path: path_of(r.0),
-                parent_id: r.3,
-                lat: r.4,
-                lon: r.5,
-                start: iso(r.6),
-                end: iso(r.7),
-                notes: r.8.clone(),
-                files: r.9,
-            })
-            .collect();
-
-        // labels per file, in one pass
-        let mut per_file: HashMap<i64, Vec<(String, String)>> = HashMap::new();
-        let mut st = self.conn.prepare(&format!(
-            "SELECT fl.file_id, l.kind, l.id FROM file_labels fl JOIN labels l ON l.id=fl.label_id
-             JOIN files f ON f.id=fl.file_id WHERE {media} ORDER BY l.name_fold"
-        ))?;
-        for r in st.query_map([root_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
-            let (fid, kind, lid) = r?;
-            // places are written with their hierarchy ("Brasil/Bahia/Salvador")
-            let name = if kind == "place" { path_of(lid).join("/") } else { by_id.get(&lid).map(|x| x.0.clone()).unwrap_or_default() };
-            per_file.entry(fid).or_default().push((kind, name));
-        }
-
-        let mut st = self.conn.prepare(&format!(
-            "SELECT f.id, f.orig_hash, f.rel_path, f.kind, f.hash, f.size, f.taken_at, f.taken_src, f.lat, f.lon, f.camera, f.width, f.height,
-                    f.duration, f.rating, f.favorite, f.notes, f.orig_size, f.compressed_at
-             FROM files f WHERE {media} ORDER BY f.rel_path"
-        ))?;
-        let mut files = vec![];
-        for r in st.query_map([root_id], |r| {
-            let size: i64 = r.get(5)?;
-            let orig_size: Option<i64> = r.get(17)?;
-            let replaced = orig_size.map(|o| o != size).unwrap_or(false);
-            Ok((
-                r.get::<_, i64>(0)?,
-                FileOut {
-                    path: r.get(2)?,
-                    kind: r.get(3)?,
-                    size,
-                    blake3: r.get(4)?,
-                    original_size: if replaced { orig_size } else { None },
-                    original_blake3: if replaced { r.get(1)? } else { None },
-                    taken_at: iso(r.get(6)?),
-                    date_source: r.get(7)?,
-                    lat: r.get(8)?,
-                    lon: r.get(9)?,
-                    camera: r.get(10)?,
-                    width: r.get(11)?,
-                    height: r.get(12)?,
-                    duration: r.get(13)?,
-                    rating: r.get(14)?,
-                    favorite: r.get::<_, i64>(15)? != 0,
-                    notes: r.get(16)?,
-                    people: vec![],
-                    places: vec![],
-                    events: vec![],
-                    tags: vec![],
-                },
-            ))
-        })? {
-            let (id, mut f) = r?;
-            for (kind, name) in per_file.remove(&id).unwrap_or_default() {
-                match kind.as_str() {
-                    "person" => f.people.push(name),
-                    "place" => f.places.push(name),
-                    "event" => f.events.push(name),
-                    _ => f.tags.push(name),
-                }
-            }
-            files.push(f);
-        }
-
-        let doc = LibraryDoc {
-            format: "drive-organizer-library",
-            version: 1,
-            generated_at: iso(Some(now())).unwrap_or_default(),
-            generator: format!("Drive Organizer {}", env!("CARGO_PKG_VERSION")),
-            notes: "Dates are local camera time without time zone. 'path' is relative to this file's folder. original_* describe the file before compression (the copy kept on Google Drive).",
-            labels,
-            files: &files,
-        };
         let tmp = dest.join(format!("{LIBRARY_FILE}.tmp"));
+        let _ = std::fs::remove_file(&tmp);
+        let tmp_str = tmp.to_string_lossy().to_string();
+
+        self.conn
+            .execute("ATTACH DATABASE ?1 AS lib", [&tmp_str])
+            .context("creating library.sqlite")?;
+        let res = self.fill_library(root_id);
+        let _ = self.conn.execute_batch("DETACH DATABASE lib");
+        let n = match res {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        // views live inside the file, so add them with a direct connection
         {
-            let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-            serde_json::to_writer_pretty(&mut w, &doc)?;
-            w.write_all(b"\n")?;
-            w.flush()?;
+            let c = rusqlite::Connection::open(&tmp)?;
+            c.execute_batch(VIEWS)?;
+            c.execute_batch("PRAGMA journal_mode=DELETE; VACUUM;")?;
         }
-        std::fs::rename(&tmp, dest.join(LIBRARY_FILE))?;
-        Ok(files.len())
+        std::fs::rename(&tmp, dest.join(LIBRARY_FILE)).with_context(|| {
+            format!("could not replace {LIBRARY_FILE} — is it open in another program?")
+        })?;
+        let _ = std::fs::remove_file(dest.join(OLD_LIBRARY_FILE));
+        Ok(n)
+    }
+
+    fn fill_library(&self, root_id: i64) -> Result<usize> {
+        let media = "f.root_id=?1 AND f.status='active' AND f.kind IN ('image','raw','video')";
+        let iso = |c: &str| format!("strftime('%Y-%m-%d %H:%M:%S', {c}, 'unixepoch')");
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute(
+            "INSERT INTO lib.info(key, value) VALUES
+               ('format', 'drive-organizer-library'), ('version', '2'), ('generated_at', ?1), ('generator', ?2),
+               ('notes', 'Dates are local camera time without time zone. path is relative to this file''s folder. original_* describe the file before compression (the copy kept on Google Drive). See the photos and people_in_photos views.')",
+            params![
+                chrono::DateTime::from_timestamp(now(), 0).map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string()),
+                format!("Drive Organizer {}", env!("CARGO_PKG_VERSION"))
+            ],
+        )?;
+        tx.execute(
+            &format!(
+                "WITH RECURSIVE tree(id, full_name) AS (
+                    SELECT id, name FROM labels WHERE parent_id IS NULL
+                    UNION ALL SELECT l.id, tree.full_name || '/' || l.name FROM labels l JOIN tree ON l.parent_id = tree.id)
+                 INSERT INTO lib.labels(id, kind, name, full_name, parent_id, birth_date, lat, lon, start_at, end_at, notes)
+                 SELECT l.id, l.kind, l.name, COALESCE(t.full_name, l.name), l.parent_id, l.birth_date, l.lat, l.lon,
+                        {}, {}, l.notes
+                 FROM labels l LEFT JOIN tree t ON t.id = l.id",
+                iso("l.start_at"),
+                iso("l.end_at")
+            ),
+            [],
+        )?;
+        let n = tx.execute(
+            &format!(
+                "INSERT INTO lib.files(id, path, kind, size, blake3, original_size, original_blake3, taken_at, date_source,
+                                       lat, lon, camera, width, height, duration, rating, favorite, notes)
+                 SELECT f.id, f.rel_path, f.kind, f.size, f.hash,
+                        CASE WHEN f.orig_size IS NOT NULL AND f.orig_size <> f.size THEN f.orig_size END,
+                        CASE WHEN f.orig_size IS NOT NULL AND f.orig_size <> f.size THEN f.orig_hash END,
+                        {}, f.taken_src, f.lat, f.lon, f.camera, f.width, f.height, f.duration, f.rating, f.favorite, f.notes
+                 FROM files f WHERE {media}",
+                iso("f.taken_at")
+            ),
+            [root_id],
+        )?;
+        tx.execute(
+            &format!("INSERT INTO lib.file_labels(file_id, label_id) SELECT fl.file_id, fl.label_id FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE {media}"),
+            [root_id],
+        )?;
+        tx.commit()?;
+        Ok(n)
     }
 }

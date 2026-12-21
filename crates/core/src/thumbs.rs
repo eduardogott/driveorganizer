@@ -12,9 +12,20 @@ pub const THUMB_SIZE: u32 = 360;
 /// Where an external tool lives: next to our executable (the Windows
 /// download ships `ffmpeg\ffmpeg.exe`), else whatever is on PATH.
 fn tool_path(name: &str) -> PathBuf {
-    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        for cand in [dir.join("ffmpeg").join(&exe), dir.join(&exe), dir.join("ffmpeg").join("bin").join(&exe)] {
+    let exe = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        for cand in [
+            dir.join("ffmpeg").join(&exe),
+            dir.join(&exe),
+            dir.join("ffmpeg").join("bin").join(&exe),
+        ] {
             if cand.is_file() {
                 return cand;
             }
@@ -26,8 +37,15 @@ fn tool_path(name: &str) -> PathBuf {
 /// An external tool (ffmpeg/ffprobe). On Windows, without a console window
 /// popping up for every file.
 pub fn tool(name: &str) -> Command {
-    static PATHS: OnceLock<std::sync::Mutex<std::collections::HashMap<String, PathBuf>>> = OnceLock::new();
-    let path = PATHS.get_or_init(Default::default).lock().unwrap().entry(name.to_string()).or_insert_with(|| tool_path(name)).clone();
+    static PATHS: OnceLock<std::sync::Mutex<std::collections::HashMap<String, PathBuf>>> =
+        OnceLock::new();
+    let path = PATHS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(name.to_string())
+        .or_insert_with(|| tool_path(name))
+        .clone();
     #[allow(unused_mut)]
     let mut c = Command::new(path);
     #[cfg(windows)]
@@ -41,7 +59,13 @@ pub fn tool(name: &str) -> Command {
 
 pub fn has_ffmpeg() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
-    *HAS.get_or_init(|| tool("ffmpeg").arg("-version").output().map(|o| o.status.success()).unwrap_or(false))
+    *HAS.get_or_init(|| {
+        tool("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
 }
 
 /// Relative thumbnail path for a content hash: "ab/abcdef….jpg".
@@ -76,9 +100,15 @@ pub fn decode_raw_preview(bytes: &[u8]) -> Result<DynamicImage> {
     while i + 3 < bytes.len() && tries < 12 {
         if bytes[i] == 0xFF && bytes[i + 1] == 0xD8 && bytes[i + 2] == 0xFF {
             tries += 1;
-            if let Ok(img) = image::load_from_memory_with_format(&bytes[i..], image::ImageFormat::Jpeg) {
+            if let Ok(img) =
+                image::load_from_memory_with_format(&bytes[i..], image::ImageFormat::Jpeg)
+            {
                 let px = img.width() as u64 * img.height() as u64;
-                if best.as_ref().map(|b| (b.width() as u64 * b.height() as u64) < px).unwrap_or(true) {
+                if best
+                    .as_ref()
+                    .map(|b| (b.width() as u64 * b.height() as u64) < px)
+                    .unwrap_or(true)
+                {
                     best = Some(img);
                 }
             }
@@ -109,20 +139,36 @@ pub fn ffmpeg_thumb(src: &Path, out: &Path, is_video: bool, duration: Option<f64
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p)?;
     }
-    let seek = if is_video { duration.map(|d| (d * 0.1).min(3.0)).unwrap_or(1.0) } else { 0.0 };
+    let seek = if is_video {
+        duration.map(|d| (d * 0.1).min(3.0)).unwrap_or(1.0)
+    } else {
+        0.0
+    };
     let scale = format!("scale={THUMB_SIZE}:{THUMB_SIZE}:force_original_aspect_ratio=decrease");
     let mut cmd = tool("ffmpeg");
     cmd.args(["-v", "error", "-y"]);
     if seek > 0.0 {
         cmd.args(["-ss", &format!("{seek:.2}")]);
     }
-    let st = cmd.arg("-i").arg(src).args(["-frames:v", "1", "-vf", &scale, "-q:v", "5"]).arg(out).output()?;
+    let st = cmd
+        .arg("-i")
+        .arg(src)
+        .args(["-frames:v", "1", "-vf", &scale, "-q:v", "5"])
+        .arg(out)
+        .output()?;
     if !st.status.success() || !out.exists() {
         // Some files fail when seeking; retry from the first frame.
-        let st = tool("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(src)
-            .args(["-frames:v", "1", "-vf", &scale, "-q:v", "5"]).arg(out).output()?;
+        let st = tool("ffmpeg")
+            .args(["-v", "error", "-y", "-i"])
+            .arg(src)
+            .args(["-frames:v", "1", "-vf", &scale, "-q:v", "5"])
+            .arg(out)
+            .output()?;
         if !st.status.success() || !out.exists() {
-            return Err(anyhow!("ffmpeg: {}", String::from_utf8_lossy(&st.stderr).trim()));
+            return Err(anyhow!(
+                "ffmpeg: {}",
+                String::from_utf8_lossy(&st.stderr).trim()
+            ));
         }
     }
     Ok(())

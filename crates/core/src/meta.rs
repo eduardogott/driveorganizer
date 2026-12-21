@@ -41,7 +41,11 @@ impl MediaMeta {
 }
 
 fn valid_gps(lat: f64, lon: f64) -> bool {
-    lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0 && !(lat == 0.0 && lon == 0.0)
+    lat.is_finite()
+        && lon.is_finite()
+        && lat.abs() <= 90.0
+        && lon.abs() <= 180.0
+        && !(lat == 0.0 && lon == 0.0)
 }
 
 /// Parse an EXIF-style or ISO-like date as naive local time → unix seconds.
@@ -50,7 +54,13 @@ pub fn parse_datetime(s: &str) -> Option<i64> {
     if s.is_empty() || s.starts_with("0000") {
         return None;
     }
-    let candidates = ["%Y:%m:%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y:%m:%d %H:%M", "%Y/%m/%d %H:%M:%S"];
+    let candidates = [
+        "%Y:%m:%d %H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y:%m:%d %H:%M",
+        "%Y/%m/%d %H:%M:%S",
+    ];
     let head: String = s.chars().take(19).collect();
     for f in candidates {
         if let Ok(dt) = NaiveDateTime::parse_from_str(&head, f) {
@@ -79,13 +89,20 @@ fn sane(t: i64) -> Option<i64> {
 pub fn read_exif(bytes: &[u8], m: &mut MediaMeta) {
     use exif::{In, Tag, Value};
     let mut cur = std::io::Cursor::new(bytes);
-    let Ok(ex) = exif::Reader::new().continue_on_error(true).read_from_container(&mut cur).or_else(|e| e.distill_partial_result(|_| {})) else {
+    let Ok(ex) = exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut cur)
+        .or_else(|e| e.distill_partial_result(|_| {}))
+    else {
         return;
     };
     let ascii = |tag: Tag| -> Option<String> {
         let f = ex.get_field(tag, In::PRIMARY)?;
         match &f.value {
-            Value::Ascii(v) => v.first().map(|b| String::from_utf8_lossy(b).trim().to_string()).filter(|s| !s.is_empty()),
+            Value::Ascii(v) => v
+                .first()
+                .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                .filter(|s| !s.is_empty()),
             _ => None,
         }
     };
@@ -102,33 +119,52 @@ pub fn read_exif(bytes: &[u8], m: &mut MediaMeta) {
     if !model.is_empty() {
         // "Canon Canon PowerShot A520" → "Canon PowerShot A520"
         let mk = make.split_whitespace().next().unwrap_or("");
-        m.camera = Some(if mk.is_empty() || model.to_lowercase().starts_with(&mk.to_lowercase()) {
-            model
-        } else {
-            format!("{mk} {model}")
-        });
+        m.camera = Some(
+            if mk.is_empty() || model.to_lowercase().starts_with(&mk.to_lowercase()) {
+                model
+            } else {
+                format!("{mk} {model}")
+            },
+        );
     }
-    if let Some(o) = ex.get_field(Tag::Orientation, In::PRIMARY).and_then(|f| f.value.get_uint(0)) {
+    if let Some(o) = ex
+        .get_field(Tag::Orientation, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+    {
         if (1..=8).contains(&o) {
             m.orientation = Some(o);
         }
     }
     for (tag, slot) in [(Tag::PixelXDimension, 0), (Tag::PixelYDimension, 1)] {
-        if let Some(v) = ex.get_field(tag, In::PRIMARY).and_then(|f| f.value.get_uint(0)) {
-            if slot == 0 { m.width.get_or_insert(v); } else { m.height.get_or_insert(v); }
+        if let Some(v) = ex
+            .get_field(tag, In::PRIMARY)
+            .and_then(|f| f.value.get_uint(0))
+        {
+            if slot == 0 {
+                m.width.get_or_insert(v);
+            } else {
+                m.height.get_or_insert(v);
+            }
         }
     }
     let coord = |tag: Tag, rtag: Tag| -> Option<f64> {
         let f = ex.get_field(tag, In::PRIMARY)?;
         let v = match &f.value {
-            Value::Rational(r) if r.len() >= 3 => r[0].to_f64() + r[1].to_f64() / 60.0 + r[2].to_f64() / 3600.0,
+            Value::Rational(r) if r.len() >= 3 => {
+                r[0].to_f64() + r[1].to_f64() / 60.0 + r[2].to_f64() / 3600.0
+            }
             Value::Rational(r) if !r.is_empty() => r[0].to_f64(),
             _ => return None,
         };
-        let neg = ascii(rtag).map(|s| s.starts_with('S') || s.starts_with('W')).unwrap_or(false);
+        let neg = ascii(rtag)
+            .map(|s| s.starts_with('S') || s.starts_with('W'))
+            .unwrap_or(false);
         Some(if neg { -v } else { v })
     };
-    if let (Some(lat), Some(lon)) = (coord(Tag::GPSLatitude, Tag::GPSLatitudeRef), coord(Tag::GPSLongitude, Tag::GPSLongitudeRef)) {
+    if let (Some(lat), Some(lon)) = (
+        coord(Tag::GPSLatitude, Tag::GPSLatitudeRef),
+        coord(Tag::GPSLongitude, Tag::GPSLongitudeRef),
+    ) {
         m.set_gps(lat, lon);
     }
     if let Some(d) = ascii(Tag::ImageDescription) {
@@ -154,9 +190,16 @@ pub struct Sidecar {
 pub fn parse_sidecar(path: &Path) -> Option<Sidecar> {
     let text = std::fs::read_to_string(path).ok()?;
     let j: Json = serde_json::from_str(&text).ok()?;
-    let mut s = Sidecar { title: j["title"].as_str().map(String::from), ..Default::default() };
+    let mut s = Sidecar {
+        title: j["title"].as_str().map(String::from),
+        ..Default::default()
+    };
     let ts = |v: &Json| -> Option<i64> {
-        v["timestamp"].as_str().and_then(|t| t.parse::<i64>().ok()).or_else(|| v["timestamp"].as_i64()).filter(|t| *t > 0)
+        v["timestamp"]
+            .as_str()
+            .and_then(|t| t.parse::<i64>().ok())
+            .or_else(|| v["timestamp"].as_i64())
+            .filter(|t| *t > 0)
     };
     s.taken_at = ts(&j["photoTakenTime"]).and_then(sane);
     for key in ["geoDataExif", "geoData"] {
@@ -170,9 +213,18 @@ pub fn parse_sidecar(path: &Path) -> Option<Sidecar> {
         }
     }
     if let Some(arr) = j["people"].as_array() {
-        s.people = arr.iter().filter_map(|p| p["name"].as_str()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        s.people = arr
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .collect();
     }
-    s.description = j["description"].as_str().map(str::trim).filter(|d| !d.is_empty()).map(String::from);
+    s.description = j["description"]
+        .as_str()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(String::from);
     Some(s)
 }
 
@@ -198,13 +250,19 @@ impl SidecarIndex {
 
     pub fn find(&self, media_name: &str) -> Option<&PathBuf> {
         let n = media_name.to_lowercase();
-        let mut cands = vec![format!("{n}.json"), format!("{n}.supplemental-metadata.json")];
+        let mut cands = vec![
+            format!("{n}.json"),
+            format!("{n}.supplemental-metadata.json"),
+        ];
         // IMG(1).jpg  ->  IMG.jpg(1).json
         static DUP: OnceLock<Regex> = OnceLock::new();
         let re = DUP.get_or_init(|| Regex::new(r"^(.*)\((\d+)\)(\.[^.]+)$").unwrap());
         if let Some(c) = re.captures(&n) {
             cands.push(format!("{}{}({}).json", &c[1], &c[3], &c[2]));
-            cands.push(format!("{}{}.supplemental-metadata({}).json", &c[1], &c[3], &c[2]));
+            cands.push(format!(
+                "{}{}.supplemental-metadata({}).json",
+                &c[1], &c[3], &c[2]
+            ));
         }
         // edited copies: IMG-edited.jpg -> IMG.jpg.json
         let base = n.replace("-edited", "").replace("-editado", "");
@@ -250,7 +308,13 @@ pub fn apply_sidecar(s: &Sidecar, m: &mut MediaMeta) {
 
 pub fn has_ffprobe() -> bool {
     static HAS: OnceLock<bool> = OnceLock::new();
-    *HAS.get_or_init(|| crate::thumbs::tool("ffprobe").arg("-version").output().map(|o| o.status.success()).unwrap_or(false))
+    *HAS.get_or_init(|| {
+        crate::thumbs::tool("ffprobe")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
 }
 
 pub fn probe_video(path: &Path, m: &mut MediaMeta) {
@@ -258,18 +322,30 @@ pub fn probe_video(path: &Path, m: &mut MediaMeta) {
         return;
     }
     let Ok(out) = crate::thumbs::tool("ffprobe")
-        .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
         .arg(path)
         .output()
     else {
         return;
     };
-    let Ok(j) = serde_json::from_slice::<Json>(&out.stdout) else { return };
+    let Ok(j) = serde_json::from_slice::<Json>(&out.stdout) else {
+        return;
+    };
     let fmt = &j["format"];
     m.duration = fmt["duration"].as_str().and_then(|d| d.parse().ok());
     let tags = &fmt["tags"];
     let tag = |k: &str| -> Option<&str> {
-        tags.as_object()?.iter().find(|(key, _)| key.eq_ignore_ascii_case(k)).and_then(|(_, v)| v.as_str())
+        tags.as_object()?
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(k))
+            .and_then(|(_, v)| v.as_str())
     };
     // Prefer Apple's local-time creation date, then generic creation_time (UTC).
     if let Some(t) = tag("com.apple.quicktime.creationdate").and_then(parse_datetime) {
@@ -293,10 +369,19 @@ pub fn probe_video(path: &Path, m: &mut MediaMeta) {
     }
     if let Some(streams) = j["streams"].as_array() {
         if let Some(v) = streams.iter().find(|s| s["codec_type"] == "video") {
-            let (mut w, mut h) = (v["width"].as_u64().map(|x| x as u32), v["height"].as_u64().map(|x| x as u32));
-            let rot = v["tags"]["rotate"].as_str().and_then(|r| r.parse::<i64>().ok()).or_else(|| {
-                v["side_data_list"].as_array()?.iter().find_map(|sd| sd["rotation"].as_i64())
-            });
+            let (mut w, mut h) = (
+                v["width"].as_u64().map(|x| x as u32),
+                v["height"].as_u64().map(|x| x as u32),
+            );
+            let rot = v["tags"]["rotate"]
+                .as_str()
+                .and_then(|r| r.parse::<i64>().ok())
+                .or_else(|| {
+                    v["side_data_list"]
+                        .as_array()?
+                        .iter()
+                        .find_map(|sd| sd["rotation"].as_i64())
+                });
             if matches!(rot.map(|r| r.abs() % 180), Some(90)) {
                 std::mem::swap(&mut w, &mut h);
             }
@@ -331,7 +416,11 @@ pub fn date_from_name(name: &str) -> Option<i64> {
     let mo: u32 = c[2].parse().ok()?;
     let d: u32 = c[3].parse().ok()?;
     let (h, mi, s) = match (c.get(4), c.get(5), c.get(6)) {
-        (Some(h), Some(mi), Some(s)) => (h.as_str().parse().ok()?, mi.as_str().parse().ok()?, s.as_str().parse().ok()?),
+        (Some(h), Some(mi), Some(s)) => (
+            h.as_str().parse().ok()?,
+            mi.as_str().parse().ok()?,
+            s.as_str().parse().ok()?,
+        ),
         _ => (12, 0, 0),
     };
     let dt = NaiveDate::from_ymd_opt(y, mo, d)?.and_hms_opt(h, mi, s)?;
@@ -342,26 +431,50 @@ pub fn date_from_name(name: &str) -> Option<i64> {
 mod tests {
     use super::*;
     fn ymd(t: i64) -> String {
-        chrono::DateTime::from_timestamp(t, 0).unwrap().format("%Y-%m-%d %H:%M:%S").to_string()
+        chrono::DateTime::from_timestamp(t, 0)
+            .unwrap()
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string()
     }
     #[test]
     fn names() {
-        assert_eq!(ymd(date_from_name("IMG_20150812_143000.jpg").unwrap()), "2015-08-12 14:30:00");
-        assert_eq!(ymd(date_from_name("IMG-20150812-WA0001.jpg").unwrap()), "2015-08-12 12:00:00");
-        assert_eq!(ymd(date_from_name("2009-12-25 18.04.11.jpg").unwrap()), "2009-12-25 18:04:11");
+        assert_eq!(
+            ymd(date_from_name("IMG_20150812_143000.jpg").unwrap()),
+            "2015-08-12 14:30:00"
+        );
+        assert_eq!(
+            ymd(date_from_name("IMG-20150812-WA0001.jpg").unwrap()),
+            "2015-08-12 12:00:00"
+        );
+        assert_eq!(
+            ymd(date_from_name("2009-12-25 18.04.11.jpg").unwrap()),
+            "2009-12-25 18:04:11"
+        );
         assert!(date_from_name("DSC01234.JPG").is_none());
         assert!(date_from_name("IMG_1234.JPG").is_none());
     }
     #[test]
     fn exif_dates() {
-        assert_eq!(ymd(parse_datetime("2008:12:25 18:30:00").unwrap()), "2008-12-25 18:30:00");
+        assert_eq!(
+            ymd(parse_datetime("2008:12:25 18:30:00").unwrap()),
+            "2008-12-25 18:30:00"
+        );
         assert!(parse_datetime("0000:00:00 00:00:00").is_none());
         assert!(parse_datetime("1970:01:01 00:00:00").is_none());
-        assert_eq!(ymd(parse_datetime("2019-07-01T10:00:00.000000Z").unwrap()), "2019-07-01 10:00:00");
+        assert_eq!(
+            ymd(parse_datetime("2019-07-01T10:00:00.000000Z").unwrap()),
+            "2019-07-01 10:00:00"
+        );
     }
     #[test]
     fn iso6709() {
-        assert_eq!(parse_iso6709("+37.7858-122.4064+000.000/"), Some((37.7858, -122.4064)));
-        assert_eq!(parse_iso6709("-23.5505-046.6333/"), Some((-23.5505, -46.6333)));
+        assert_eq!(
+            parse_iso6709("+37.7858-122.4064+000.000/"),
+            Some((37.7858, -122.4064))
+        );
+        assert_eq!(
+            parse_iso6709("-23.5505-046.6333/"),
+            Some((-23.5505, -46.6333))
+        );
     }
 }

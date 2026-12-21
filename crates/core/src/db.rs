@@ -5,7 +5,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS labels (
     start_at   INTEGER,
     end_at     INTEGER,
     notes      TEXT,
+    birth_date TEXT,
     created_at INTEGER NOT NULL,
     UNIQUE(kind, name_fold)
 );
@@ -90,6 +91,49 @@ pub struct Catalog {
     pub thumbs_dir: PathBuf,
 }
 
+/// Parse a birth date written as "1950", "1950-03" or "1950-03-21".
+/// Returns (year, month, day); unknown month/day are taken as mid-year / mid-month.
+pub fn parse_birth(s: &str) -> Option<(i32, u32, u32)> {
+    let parts: Vec<&str> = s.trim().split(['-', '/', '.']).collect();
+    let y: i32 = parts.first()?.parse().ok()?;
+    if !(1800..=2200).contains(&y) {
+        return None;
+    }
+    let (m, d) = match parts.len() {
+        1 => (7, 1),
+        2 => (parts[1].parse().ok()?, 15),
+        3 => (parts[1].parse().ok()?, parts[2].parse().ok()?),
+        _ => return None,
+    };
+    chrono::NaiveDate::from_ymd_opt(y, m, d)?;
+    Some((y, m, d))
+}
+
+/// Canonical form of a birth date: "1950", "1950-03" or "1950-03-21".
+pub fn normalize_birth(s: &str) -> Option<String> {
+    let (y, m, d) = parse_birth(s)?;
+    Some(match s.trim().split(['-', '/', '.']).count() {
+        1 => format!("{y:04}"),
+        2 => format!("{y:04}-{m:02}"),
+        _ => format!("{y:04}-{m:02}-{d:02}"),
+    })
+}
+
+/// Age in whole years on the (naive local) date `taken`. Negative when the
+/// photo is dated before the birth — usually a wrong date.
+pub fn age_at(birth: &str, taken: i64) -> Option<i64> {
+    use chrono::Datelike;
+    let (by, bm, bd) = parse_birth(birth)?;
+    let t = chrono::DateTime::from_timestamp(taken, 0)?
+        .naive_utc()
+        .date();
+    let mut age = t.year() as i64 - by as i64;
+    if (t.month(), t.day()) < (bm, bd) {
+        age -= 1;
+    }
+    Some(age)
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -100,36 +144,67 @@ pub fn now() -> i64 {
 impl Catalog {
     /// Open (or create) a catalog in `data_dir` (catalog.sqlite + thumbs/).
     pub fn open_dir(data_dir: &Path) -> Result<Catalog> {
-        std::fs::create_dir_all(data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
+        std::fs::create_dir_all(data_dir)
+            .with_context(|| format!("creating {}", data_dir.display()))?;
         Self::open(&data_dir.join("catalog.sqlite"), &data_dir.join("thumbs"))
     }
 
     pub fn open(db_path: &Path, thumbs_dir: &Path) -> Result<Catalog> {
         std::fs::create_dir_all(thumbs_dir)?;
-        let conn = Connection::open(db_path).with_context(|| format!("opening {}", db_path.display()))?;
+        let conn =
+            Connection::open(db_path).with_context(|| format!("opening {}", db_path.display()))?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;",
         )?;
-        conn.create_scalar_function("fold", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
-            let s: Option<String> = ctx.get(0)?;
-            Ok(s.map(|s| fold(&s)))
-        })?;
+        conn.create_scalar_function(
+            "fold",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let s: Option<String> = ctx.get(0)?;
+                Ok(s.map(|s| fold(&s)))
+            },
+        )?;
+        // age_at(birth_date, taken_at) → whole years, e.g. for `age:5`
+        conn.create_scalar_function(
+            "age_at",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let b: Option<String> = ctx.get(0)?;
+                let t: Option<i64> = ctx.get(1)?;
+                Ok(match (b, t) {
+                    (Some(b), Some(t)) => age_at(&b, t),
+                    _ => None,
+                })
+            },
+        )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version == 0 {
             conn.execute_batch(SCHEMA)?;
-        } else if version == 1 {
-            // v2: in-place compression replaced the separate export
-            conn.execute_batch(
-                "ALTER TABLE files ADD COLUMN orig_hash TEXT;
-                 ALTER TABLE files ADD COLUMN orig_size INTEGER;
-                 ALTER TABLE files ADD COLUMN compressed_at INTEGER;",
-            )?;
+        } else {
+            if version < 2 {
+                // v2: in-place compression replaced the separate export
+                conn.execute_batch(
+                    "ALTER TABLE files ADD COLUMN orig_hash TEXT;
+                     ALTER TABLE files ADD COLUMN orig_size INTEGER;
+                     ALTER TABLE files ADD COLUMN compressed_at INTEGER;",
+                )?;
+            }
+            if version < 3 {
+                // v3: people's birth dates (for age search)
+                conn.execute_batch("ALTER TABLE labels ADD COLUMN birth_date TEXT;")?;
+            }
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION}"))?;
         }
-        Ok(Catalog { conn, db_path: db_path.to_path_buf(), thumbs_dir: thumbs_dir.to_path_buf() })
+        Ok(Catalog {
+            conn,
+            db_path: db_path.to_path_buf(),
+            thumbs_dir: thumbs_dir.to_path_buf(),
+        })
     }
 
     /// A second connection to the same catalog (for worker threads).
@@ -140,11 +215,17 @@ impl Catalog {
     // ---------- roots ----------
 
     pub fn add_root(&self, path: &Path) -> Result<i64> {
-        let canon = dunce::canonicalize(path).with_context(|| format!("folder not found: {}", path.display()))?;
+        let canon = dunce::canonicalize(path)
+            .with_context(|| format!("folder not found: {}", path.display()))?;
         anyhow::ensure!(canon.is_dir(), "{} is not a folder", canon.display());
         let p = canon.to_string_lossy().to_string();
-        self.conn.execute("INSERT OR IGNORE INTO roots(path, added_at) VALUES (?1, ?2)", params![p, now()])?;
-        Ok(self.conn.query_row("SELECT id FROM roots WHERE path=?1", [p], |r| r.get(0))?)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO roots(path, added_at) VALUES (?1, ?2)",
+            params![p, now()],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM roots WHERE path=?1", [p], |r| r.get(0))?)
     }
 
     pub fn remove_root(&self, id: i64) -> Result<()> {
@@ -159,20 +240,33 @@ impl Catalog {
              GROUP BY r.id ORDER BY r.id",
         )?;
         let rows = st.query_map([], |r| {
-            Ok(Root { id: r.get(0)?, path: r.get(1)?, added_at: r.get(2)?, file_count: r.get(3)?, total_size: r.get(4)? })
+            Ok(Root {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                added_at: r.get(2)?,
+                file_count: r.get(3)?,
+                total_size: r.get(4)?,
+            })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn root_path(&self, id: i64) -> Result<PathBuf> {
-        let p: String = self.conn.query_row("SELECT path FROM roots WHERE id=?1", [id], |r| r.get(0))?;
+        let p: String = self
+            .conn
+            .query_row("SELECT path FROM roots WHERE id=?1", [id], |r| r.get(0))?;
         Ok(PathBuf::from(p))
     }
 
     // ---------- settings ----------
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()?)
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -210,8 +304,16 @@ impl Catalog {
         })
     }
 
-    pub fn summaries_where(&self, where_sql: &str, params: &[&dyn rusqlite::ToSql]) -> Result<Vec<FileSummary>> {
-        let sql = format!("SELECT {} FROM files f JOIN roots r ON r.id=f.root_id WHERE {}", Self::SUMMARY_COLS, where_sql);
+    pub fn summaries_where(
+        &self,
+        where_sql: &str,
+        params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<FileSummary>> {
+        let sql = format!(
+            "SELECT {} FROM files f JOIN roots r ON r.id=f.root_id WHERE {}",
+            Self::SUMMARY_COLS,
+            where_sql
+        );
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(params, |r| self.summary_from_row(r))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -252,17 +354,31 @@ impl Catalog {
 
     pub fn update_file(&self, id: i64, u: &FileUpdate) -> Result<()> {
         if let Some(r) = u.rating {
-            self.conn.execute("UPDATE files SET rating=?1 WHERE id=?2", params![r.clamp(0, 5), id])?;
+            self.conn.execute(
+                "UPDATE files SET rating=?1 WHERE id=?2",
+                params![r.clamp(0, 5), id],
+            )?;
         }
         if let Some(f) = u.favorite {
-            self.conn.execute("UPDATE files SET favorite=?1 WHERE id=?2", params![f as i64, id])?;
+            self.conn.execute(
+                "UPDATE files SET favorite=?1 WHERE id=?2",
+                params![f as i64, id],
+            )?;
         }
         if let Some(n) = &u.notes {
-            let n = if n.trim().is_empty() { None } else { Some(n.as_str()) };
-            self.conn.execute("UPDATE files SET notes=?1 WHERE id=?2", params![n, id])?;
+            let n = if n.trim().is_empty() {
+                None
+            } else {
+                Some(n.as_str())
+            };
+            self.conn
+                .execute("UPDATE files SET notes=?1 WHERE id=?2", params![n, id])?;
         }
         if let Some(t) = u.taken_at {
-            self.conn.execute("UPDATE files SET taken_at=?1, taken_src='manual' WHERE id=?2", params![t, id])?;
+            self.conn.execute(
+                "UPDATE files SET taken_at=?1, taken_src='manual' WHERE id=?2",
+                params![t, id],
+            )?;
         }
         Ok(())
     }
@@ -284,18 +400,32 @@ impl Catalog {
 
     pub fn stats(&self) -> Result<Stats> {
         let c = &self.conn;
-        let (total_files, total_size): (i64, i64) =
-            c.query_row("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files WHERE status='active'", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let (trashed_files, trashed_size): (i64, i64) =
-            c.query_row("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files WHERE status='trashed'", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let (total_files, total_size): (i64, i64) = c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size),0) FROM files WHERE status='active'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (trashed_files, trashed_size): (i64, i64) = c.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size),0) FROM files WHERE status='trashed'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let mut st = c.prepare("SELECT kind, COUNT(*), SUM(size) FROM files WHERE status='active' GROUP BY kind ORDER BY SUM(size) DESC")?;
         let by_kind = st
-            .query_map([], |r| Ok(KindStat { kind: r.get(0)?, count: r.get(1)?, size: r.get(2)? }))?
+            .query_map([], |r| {
+                Ok(KindStat {
+                    kind: r.get(0)?,
+                    count: r.get(1)?,
+                    size: r.get(2)?,
+                })
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let one = |sql: &str| -> Result<i64> { Ok(c.query_row(sql, [], |r| r.get(0))?) };
         let media = "status='active' AND kind IN ('image','raw','video')";
         let mut st = c.prepare("SELECT kind, COUNT(*) FROM labels GROUP BY kind")?;
-        let labels = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let labels = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Stats {
             total_files,
             total_size,
@@ -314,7 +444,12 @@ impl Catalog {
 
     /// Folders (relative to their root) with file counts — great for bulk labelling,
     /// since old backups are often already grouped as "Natal 2008", "Viagem Bahia", ...
-    pub fn folders(&self, root_id: Option<i64>, filter: &str, limit: i64) -> Result<Vec<FolderInfo>> {
+    pub fn folders(
+        &self,
+        root_id: Option<i64>,
+        filter: &str,
+        limit: i64,
+    ) -> Result<Vec<FolderInfo>> {
         let like = format!("%{}%", fold(filter));
         let mut st = self.conn.prepare(
             "SELECT f.root_id, f.dir, COUNT(*), SUM(f.size),

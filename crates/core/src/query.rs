@@ -55,7 +55,11 @@ pub fn tokenize(q: &str) -> Vec<Term> {
                     i += 1;
                 }
                 i += 1; // closing quote
-            } else if chars[i] == ':' && key.is_none() && !raw.is_empty() && raw.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            } else if chars[i] == ':'
+                && key.is_none()
+                && !raw.is_empty()
+                && raw.chars().all(|c| c.is_alphanumeric() || c == '_')
+            {
                 key = Some(raw.to_lowercase());
                 raw.clear();
                 i += 1;
@@ -65,14 +69,21 @@ pub fn tokenize(q: &str) -> Vec<Term> {
             }
         }
         let values: Vec<String> = if key.is_some() {
-            raw.split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+            raw.split('|')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
         } else {
             vec![raw]
         };
         if values.is_empty() || values.iter().all(|v| v.is_empty()) {
             continue;
         }
-        terms.push(Term { negate, key, values });
+        terms.push(Term {
+            negate,
+            key,
+            values,
+        });
     }
     terms
 }
@@ -93,7 +104,12 @@ pub struct Compiled {
 }
 
 fn day_start(y: i32, m: u32, d: u32) -> Option<i64> {
-    Some(NaiveDate::from_ymd_opt(y, m, d)?.and_hms_opt(0, 0, 0)?.and_utc().timestamp())
+    Some(
+        NaiveDate::from_ymd_opt(y, m, d)?
+            .and_hms_opt(0, 0, 0)?
+            .and_utc()
+            .timestamp(),
+    )
 }
 
 /// Parse "2008", "2008-12", "2008-12-25" into [start, end) unix seconds.
@@ -102,11 +118,17 @@ pub fn date_span(s: &str) -> Result<(i64, i64)> {
     let bad = || anyhow!("bad date \"{s}\" (use 2008, 2008-12 or 2008-12-25)");
     let y: i32 = parts.first().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
     match parts.len() {
-        1 => Ok((day_start(y, 1, 1).ok_or_else(bad)?, day_start(y + 1, 1, 1).ok_or_else(bad)?)),
+        1 => Ok((
+            day_start(y, 1, 1).ok_or_else(bad)?,
+            day_start(y + 1, 1, 1).ok_or_else(bad)?,
+        )),
         2 => {
             let m: u32 = parts[1].parse().map_err(|_| bad())?;
             let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-            Ok((day_start(y, m, 1).ok_or_else(bad)?, day_start(ny, nm, 1).ok_or_else(bad)?))
+            Ok((
+                day_start(y, m, 1).ok_or_else(bad)?,
+                day_start(ny, nm, 1).ok_or_else(bad)?,
+            ))
         }
         3 => {
             let m: u32 = parts[1].parse().map_err(|_| bad())?;
@@ -121,8 +143,16 @@ pub fn date_span(s: &str) -> Result<(i64, i64)> {
 /// "2008" or "2008..2010" or "2008-12-20..2009-01-05" or "..2000" or "2015.."
 pub fn date_range(s: &str) -> Result<(Option<i64>, Option<i64>)> {
     if let Some((a, b)) = s.split_once("..") {
-        let start = if a.trim().is_empty() { None } else { Some(date_span(a)?.0) };
-        let end = if b.trim().is_empty() { None } else { Some(date_span(b)?.1) };
+        let start = if a.trim().is_empty() {
+            None
+        } else {
+            Some(date_span(a)?.0)
+        };
+        let end = if b.trim().is_empty() {
+            None
+        } else {
+            Some(date_span(b)?.1)
+        };
         Ok((start, end))
     } else {
         let (a, b) = date_span(s)?;
@@ -136,10 +166,23 @@ fn month_num(s: &str) -> Option<u32> {
     }
     let f = fold(s);
     let names = [
-        ["jan", "jan"], ["feb", "fev"], ["mar", "mar"], ["apr", "abr"], ["may", "mai"], ["jun", "jun"],
-        ["jul", "jul"], ["aug", "ago"], ["sep", "set"], ["oct", "out"], ["nov", "nov"], ["dec", "dez"],
+        ["jan", "jan"],
+        ["feb", "fev"],
+        ["mar", "mar"],
+        ["apr", "abr"],
+        ["may", "mai"],
+        ["jun", "jun"],
+        ["jul", "jul"],
+        ["aug", "ago"],
+        ["sep", "set"],
+        ["oct", "out"],
+        ["nov", "nov"],
+        ["dec", "dez"],
     ];
-    names.iter().position(|n| n.iter().any(|p| f.starts_with(p))).map(|i| i as u32 + 1)
+    names
+        .iter()
+        .position(|n| n.iter().any(|p| f.starts_with(p)))
+        .map(|i| i as u32 + 1)
 }
 
 fn parse_size(s: &str) -> Result<i64> {
@@ -155,7 +198,10 @@ fn parse_size(s: &str) -> Result<i64> {
     } else {
         (l.as_str(), 1 << 20) // bare numbers are MB
     };
-    let v: f64 = num.trim().parse().map_err(|_| anyhow!("bad size \"{s}\" (try 10mb)"))?;
+    let v: f64 = num
+        .trim()
+        .parse()
+        .map_err(|_| anyhow!("bad size \"{s}\" (try 10mb)"))?;
     Ok((v * mult as f64) as i64)
 }
 
@@ -163,7 +209,14 @@ fn parse_size(s: &str) -> Result<i64> {
 fn comparison(s: &str) -> (&'static str, &str) {
     for op in [">=", "<=", "!=", ">", "<", "="] {
         if let Some(rest) = s.strip_prefix(op) {
-            let op: &'static str = match op { ">=" => ">=", "<=" => "<=", "!=" => "<>", ">" => ">", "<" => "<", _ => "=" };
+            let op: &'static str = match op {
+                ">=" => ">=",
+                "<=" => "<=",
+                "!=" => "<>",
+                ">" => ">",
+                "<" => "<",
+                _ => "=",
+            };
             return (op, rest);
         }
     }
@@ -171,11 +224,15 @@ fn comparison(s: &str) -> (&'static str, &str) {
 }
 
 fn like_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn label_match(kind: Option<LabelKind>, values: &[String], params: &mut Vec<Value>) -> String {
-    let any = values.iter().any(|v| v == "*" || v.eq_ignore_ascii_case("any"));
+    let any = values
+        .iter()
+        .any(|v| v == "*" || v.eq_ignore_ascii_case("any"));
     let kind_sql = match kind {
         Some(k) => {
             params.push(Value::Text(k.as_str().into()));
@@ -206,8 +263,68 @@ fn label_match(kind: Option<LabelKind>, values: &[String], params: &mut Vec<Valu
     )
 }
 
+/// `age:5`, `age:3..6`, `age:>=80` — age of a pictured person with a birth date.
+fn age_clause(v: &str, people: &[String], params: &mut Vec<Value>) -> Result<String> {
+    let bad = || anyhow!("bad age \"{v}\" — try age:5, age:3..6 or age:>=80");
+    let mut who = String::new();
+    if !people.is_empty() {
+        let mut ors = vec![];
+        for p in people {
+            let fp = fold(p);
+            if fp.contains('*') {
+                params.push(Value::Text(like_escape(&fp).replace('*', "%")));
+                ors.push("name_fold LIKE ? ESCAPE '\\'");
+            } else {
+                params.push(Value::Text(fp));
+                ors.push("name_fold=?");
+            }
+        }
+        who = format!(
+            " AND l.id IN (WITH RECURSIVE sub(id) AS (SELECT id FROM labels WHERE kind='person' AND ({})
+                           UNION SELECT c.id FROM labels c JOIN sub ON c.parent_id=sub.id) SELECT id FROM sub)",
+            ors.join(" OR ")
+        );
+    }
+    let cond = if let Some((a, b)) = v.split_once("..") {
+        let lo: Option<i64> = if a.is_empty() {
+            None
+        } else {
+            Some(a.parse().map_err(|_| bad())?)
+        };
+        let hi: Option<i64> = if b.is_empty() {
+            None
+        } else {
+            Some(b.parse().map_err(|_| bad())?)
+        };
+        let mut c = vec![];
+        if let Some(lo) = lo {
+            params.push(Value::Integer(lo));
+            c.push("age_at(l.birth_date, f.taken_at)>=?");
+        }
+        if let Some(hi) = hi {
+            params.push(Value::Integer(hi));
+            c.push("age_at(l.birth_date, f.taken_at)<=?");
+        }
+        if c.is_empty() {
+            return Err(bad());
+        }
+        c.join(" AND ")
+    } else {
+        let (op, n) = comparison(v);
+        let n: i64 = n.parse().map_err(|_| bad())?;
+        params.push(Value::Integer(n));
+        format!("age_at(l.birth_date, f.taken_at){op}?")
+    };
+    Ok(format!(
+        "EXISTS (SELECT 1 FROM file_labels fl JOIN labels l ON l.id=fl.label_id
+                 WHERE fl.file_id=f.id AND l.kind='person' AND l.birth_date IS NOT NULL{who} AND {cond})"
+    ))
+}
+
 fn has_clause(what: &str) -> Result<String> {
-    let label_kind = |k: &str| format!("f.id IN (SELECT fl.file_id FROM file_labels fl JOIN labels l ON l.id=fl.label_id WHERE l.kind='{k}')");
+    let label_kind = |k: &str| {
+        format!("f.id IN (SELECT fl.file_id FROM file_labels fl JOIN labels l ON l.id=fl.label_id WHERE l.kind='{k}')")
+    };
     Ok(match what.to_lowercase().as_str() {
         "gps" | "location" | "coords" => "f.lat IS NOT NULL".into(),
         "date" => "(f.taken_at IS NOT NULL AND f.taken_src NOT IN ('mtime'))".into(),
@@ -231,7 +348,23 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
     let mut status = Status::Active;
     let mut order = "f.taken_at IS NULL, f.taken_at DESC, f.id DESC".to_string();
 
-    for t in tokenize(q) {
+    let terms = tokenize(q);
+    // `age:` is about the people named in the same query (person:Ana age:5 →
+    // photos where Ana is 5); without any person: it means "anyone pictured".
+    let age_people: Vec<String> = terms
+        .iter()
+        .filter(|t| {
+            !t.negate
+                && matches!(
+                    t.key.as_deref().map(LabelKind::parse),
+                    Some(Some(LabelKind::Person))
+                )
+        })
+        .flat_map(|t| t.values.iter().cloned())
+        .filter(|v| v != "*" && !v.eq_ignore_ascii_case("any"))
+        .collect();
+
+    for t in terms {
         let key = t.key.as_deref();
         let mut ors: Vec<String> = vec![];
         let mut negate = t.negate;
@@ -357,6 +490,11 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                     continue;
                 }
             }
+            Some("age" | "aged") => {
+                for v in &t.values {
+                    ors.push(age_clause(v, &age_people, &mut params)?);
+                }
+            }
             Some("rating" | "stars" | "r") => {
                 for v in &t.values {
                     let (op, n) = comparison(v);
@@ -426,14 +564,22 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                 continue;
             }
             Some(other) => bail!(
-                "unknown filter \"{other}:\" — try person, place, event, tag, year, month, type, has, is, camera, path, rating, size, near, sort"
+                "unknown filter \"{other}:\" — try person, age, place, event, tag, year, month, type, has, is, camera, path, rating, size, near, sort"
             ),
         }
         if ors.is_empty() {
             continue;
         }
-        let clause = if ors.len() == 1 { ors.remove(0) } else { format!("({})", ors.join(" OR ")) };
-        wh.push(if negate { format!("NOT COALESCE({clause}, 0)") } else { clause });
+        let clause = if ors.len() == 1 {
+            ors.remove(0)
+        } else {
+            format!("({})", ors.join(" OR "))
+        };
+        wh.push(if negate {
+            format!("NOT COALESCE({clause}, 0)")
+        } else {
+            clause
+        });
     }
     match status {
         Status::Active => wh.insert(0, "f.status='active'".into()),
@@ -444,7 +590,14 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
     if wh.is_empty() {
         wh.push("1".into());
     }
-    Ok((Compiled { where_sql: wh.join(" AND "), params, order_sql: order }, status))
+    Ok((
+        Compiled {
+            where_sql: wh.join(" AND "),
+            params,
+            order_sql: order,
+        },
+        status,
+    ))
 }
 
 #[cfg(test)]
@@ -454,8 +607,22 @@ mod tests {
     fn tokenizes() {
         let t = tokenize(r#"person:"Tia Ana" -tag:blurry praia person:mom|dad "natal 2008""#);
         assert_eq!(t.len(), 5);
-        assert_eq!(t[0], Term { negate: false, key: Some("person".into()), values: vec!["Tia Ana".into()] });
-        assert_eq!(t[1], Term { negate: true, key: Some("tag".into()), values: vec!["blurry".into()] });
+        assert_eq!(
+            t[0],
+            Term {
+                negate: false,
+                key: Some("person".into()),
+                values: vec!["Tia Ana".into()]
+            }
+        );
+        assert_eq!(
+            t[1],
+            Term {
+                negate: true,
+                key: Some("tag".into()),
+                values: vec!["blurry".into()]
+            }
+        );
         assert_eq!(t[2].key, None);
         assert_eq!(t[3].values, vec!["mom", "dad"]);
         assert_eq!(t[4].values, vec!["natal 2008"]);
@@ -472,6 +639,11 @@ mod tests {
     fn compiles() {
         assert!(compile("person:mom year:2008 has:gps -is:dup size:>2mb sort:-size").is_ok());
         assert!(compile("bogus:thing").is_err());
+        let (c, _) = compile("person:\"Tia Ana\" age:3..6").unwrap();
+        assert!(c.where_sql.contains("age_at"));
+        assert_eq!(c.params.len(), 1 + 1 + 1 + 2); // label kind, name, age name, lo, hi
+        assert!(compile("age:>=80").is_ok());
+        assert!(compile("age:old").is_err());
         let (_, st) = compile("is:trashed").unwrap();
         assert_eq!(st, Status::Trashed);
     }

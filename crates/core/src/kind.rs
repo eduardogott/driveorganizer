@@ -53,33 +53,46 @@ impl Kind {
 }
 
 pub const IMAGE_EXT: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif", "avif",
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "tif", "tiff", "webp", "heic", "heif",
+    "avif",
 ];
 pub const RAW_EXT: &[&str] = &[
-    "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "dng", "pef", "srw",
-    "x3f", "3fr", "kdc", "mrw",
+    "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "orf", "rw2", "raf", "dng", "pef",
+    "srw", "x3f", "3fr", "kdc", "mrw",
 ];
 pub const VIDEO_EXT: &[&str] = &[
-    "mp4", "m4v", "mov", "avi", "mkv", "wmv", "mpg", "mpeg", "3gp", "3g2", "mts", "m2ts", "ts", "vob",
-    "flv", "webm", "asf", "dv", "mod", "tod",
+    "mp4", "m4v", "mov", "avi", "mkv", "wmv", "mpg", "mpeg", "3gp", "3g2", "mts", "m2ts", "ts",
+    "vob", "flv", "webm", "asf", "dv", "mod", "tod",
 ];
-pub const AUDIO_EXT: &[&str] = &["mp3", "wav", "m4a", "aac", "ogg", "flac", "wma", "amr", "opus", "mid", "midi"];
+pub const AUDIO_EXT: &[&str] = &[
+    "mp3", "wav", "m4a", "aac", "ogg", "flac", "wma", "amr", "opus", "mid", "midi",
+];
 pub const DESIGN_EXT: &[&str] = &[
     "psd", "psb", "ai", "eps", "cdr", "indd", "idml", "xcf", "sketch", "fig", "svg", "fla", "swf",
-    "abr", "pat", "atn", "grd", "asl", "csh", "aco", "ase", "ttf", "otf", "fon", "pfb", "pfm", "cpt",
-    "pdd", "afdesign", "afphoto", "kra", "cdt", "cmx",
+    "abr", "pat", "atn", "grd", "asl", "csh", "aco", "ase", "ttf", "otf", "fon", "pfb", "pfm",
+    "cpt", "pdd", "afdesign", "afphoto", "kra", "cdt", "cmx",
 ];
 pub const DOCUMENT_EXT: &[&str] = &[
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pps", "ppsx", "odt", "ods", "odp", "txt",
     "rtf", "csv", "html", "htm", "xml", "md", "pub",
 ];
-pub const ARCHIVE_EXT: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso", "cab"];
+pub const ARCHIVE_EXT: &[&str] = &[
+    "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "iso", "cab",
+];
 pub const SYSTEM_EXT: &[&str] = &[
-    "db", "ini", "tmp", "temp", "bak", "lnk", "url", "dll", "exe", "msi", "sys", "log", "dat", "cache",
-    "ds_store", "thm", "ctg", "lrv", "aae", "xmp", "picasa",
+    "db", "ini", "tmp", "temp", "bak", "lnk", "url", "dll", "exe", "msi", "sys", "log", "dat",
+    "cache", "ds_store", "thm", "ctg", "lrv", "aae", "xmp", "picasa",
 ];
 
-const SYSTEM_NAMES: &[&str] = &["thumbs.db", "desktop.ini", ".ds_store", "picasa.ini", ".picasa.ini", "ehthumbs.db", "zbthumbnail.info"];
+const SYSTEM_NAMES: &[&str] = &[
+    "thumbs.db",
+    "desktop.ini",
+    ".ds_store",
+    "picasa.ini",
+    ".picasa.ini",
+    "ehthumbs.db",
+    "zbthumbnail.info",
+];
 
 pub fn extension_of(name: &str) -> String {
     match name.rsplit_once('.') {
@@ -90,7 +103,8 @@ pub fn extension_of(name: &str) -> String {
 
 pub fn classify(file_name: &str) -> Kind {
     let lower = file_name.to_ascii_lowercase();
-    if SYSTEM_NAMES.contains(&lower.as_str()) || lower.starts_with("._") || lower.starts_with("~$") {
+    if SYSTEM_NAMES.contains(&lower.as_str()) || lower.starts_with("._") || lower.starts_with("~$")
+    {
         return Kind::System;
     }
     let ext = extension_of(&lower);
@@ -121,8 +135,12 @@ pub fn classify(file_name: &str) -> Kind {
 pub fn is_takeout_sidecar(file_name: &str) -> bool {
     let l = file_name.to_ascii_lowercase();
     l.ends_with(".json")
-        && (l.contains(".supplemental-metadata") || l.contains(".supplemental-") || has_media_ext_before_json(&l)
-            || l == "metadata.json" || l == "print-subscriptions.json" || l == "shared_album_comments.json"
+        && (l.contains(".supplemental-metadata")
+            || l.contains(".supplemental-")
+            || has_media_ext_before_json(&l)
+            || l == "metadata.json"
+            || l == "print-subscriptions.json"
+            || l == "shared_album_comments.json"
             || l == "user-generated-memory-titles.json")
 }
 
@@ -130,7 +148,9 @@ fn has_media_ext_before_json(l: &str) -> bool {
     let stem = &l[..l.len() - 5];
     let stem = stem.trim_end_matches(|c: char| c == ')' || c.is_ascii_digit() || c == '(');
     let ext = extension_of(stem);
-    IMAGE_EXT.contains(&ext.as_str()) || VIDEO_EXT.contains(&ext.as_str()) || RAW_EXT.contains(&ext.as_str())
+    IMAGE_EXT.contains(&ext.as_str())
+        || VIDEO_EXT.contains(&ext.as_str())
+        || RAW_EXT.contains(&ext.as_str())
 }
 
 #[cfg(test)]

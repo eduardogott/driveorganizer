@@ -169,9 +169,9 @@
       <div id="compress-report"></div>
       <h2>Replaced originals</h2>
       <div class="row"><span id="orig-info" class="muted"></span><button id="orig-delete" class="danger">Delete them</button></div>
-      <h2>library.json</h2>
-      <p class="muted">All your labels, dates, ratings and notes are written to <code>library.json</code> at the top of your library folder — readable without this app. It is updated automatically after every scan, after compressing and when you close the app.</p>
-      <div class="row"><button id="lib-write">Update library.json now</button></div>
+      <h2>library.sqlite</h2>
+      <p class="muted">All your labels, birth dates, photo dates, ratings and notes are written to <code>library.sqlite</code> at the top of your library folder — a standard SQLite database that opens without this app (e.g. in DB Browser for SQLite). Ready-made views: <code>photos</code> and <code>people_in_photos</code> (with ages). It is updated automatically after every scan, after compressing and when you close the app.</p>
+      <div class="row"><button id="lib-write">Update library.sqlite now</button></div>
     </section>
   </main>
 
@@ -189,6 +189,7 @@
     <table class="help">
       <tr><td><code>person:mom</code> <code>person:"Tia Ana"</code></td><td>people (several = all of them in the photo)</td></tr>
       <tr><td><code>person:mom|dad</code></td><td>either one</td></tr>
+      <tr><td><code>person:joao age:5</code> <code>age:3..6</code> <code>age:>=80</code></td><td>age of the person in the photo (set birth dates in Organize → Labels → People); without <code>person:</code> = anyone pictured</td></tr>
       <tr><td><code>place:bahia</code> <code>event:"Natal 2008"</code> <code>tag:beach</code></td><td>labels — parents include children; <code>*</code> = prefix (<code>tag:praia*</code>), <code>person:*</code> = any</td></tr>
       <tr><td><code>-tag:blurry</code></td><td>minus = exclude</td></tr>
       <tr><td><code>year:2008</code> <code>year:2005..2009</code> <code>date:2009-12-24..2010-01-02</code></td><td>dates</td></tr>

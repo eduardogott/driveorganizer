@@ -79,7 +79,12 @@ impl LabelKind {
             _ => return None,
         })
     }
-    pub const ALL: [LabelKind; 4] = [LabelKind::Person, LabelKind::Place, LabelKind::Event, LabelKind::Tag];
+    pub const ALL: [LabelKind; 4] = [
+        LabelKind::Person,
+        LabelKind::Place,
+        LabelKind::Event,
+        LabelKind::Tag,
+    ];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +98,8 @@ pub struct Label {
     pub start_at: Option<i64>,
     pub end_at: Option<i64>,
     pub notes: Option<String>,
+    /// People only: "1950", "1950-03" or "1950-03-21".
+    pub birth_date: Option<String>,
     /// Number of active files carrying this label (directly).
     pub count: i64,
     /// Cover thumbnail (first labelled file's thumb), if any.

@@ -114,7 +114,13 @@ mod tests {
     use super::*;
     #[test]
     fn groups_close_hashes() {
-        let hs = [0b0000i64, 0b0001, 0b0011, 0x7fff_0000_0000_0000, 0x7fff_0000_0000_0001];
+        let hs = [
+            0b0000i64,
+            0b0001,
+            0b0011,
+            0x7fff_0000_0000_0000,
+            0x7fff_0000_0000_0001,
+        ];
         let mut g = group(&hs, 2);
         g.iter_mut().for_each(|x| x.sort());
         g.sort();
@@ -122,9 +128,13 @@ mod tests {
     }
     #[test]
     fn similar_images_have_close_hashes() {
-        let a = DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, y| image::Rgb([(x % 256) as u8, (y * 2) as u8, 0])));
+        let a = DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, y| {
+            image::Rgb([(x % 256) as u8, (y * 2) as u8, 0])
+        }));
         let b = a.brighten(10);
-        let c = DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, _| image::Rgb([255 - (x % 256) as u8, 0, 0])));
+        let c = DynamicImage::ImageRgb8(image::RgbImage::from_fn(200, 100, |x, _| {
+            image::Rgb([255 - (x % 256) as u8, 0, 0])
+        }));
         assert!(distance(dhash(&a), dhash(&b)) <= 4);
         assert!(distance(dhash(&a), dhash(&c)) > 20);
     }

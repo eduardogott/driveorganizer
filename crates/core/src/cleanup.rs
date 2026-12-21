@@ -41,7 +41,8 @@ struct Cat {
     bulk_safe: bool,
 }
 
-const EXTRA_COPY: &str = "f.id IN (SELECT id FROM (SELECT g.id, ROW_NUMBER() OVER (PARTITION BY g.hash ORDER BY
+const EXTRA_COPY: &str =
+    "f.id IN (SELECT id FROM (SELECT g.id, ROW_NUMBER() OVER (PARTITION BY g.hash ORDER BY
         (g.id IN (SELECT file_id FROM file_labels)) DESC, g.favorite DESC, g.rating DESC,
         (g.taken_src IN ('exif','sidecar','video')) DESC, length(g.rel_path), g.id) AS rn
      FROM files g WHERE g.status='active' AND g.hash IS NOT NULL AND g.size>0) WHERE rn>1)";
@@ -76,7 +77,14 @@ impl Catalog {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            out.push(CleanupCategory { key: c.key, title: c.title, description: c.description, count, size, bulk_safe: c.bulk_safe });
+            out.push(CleanupCategory {
+                key: c.key,
+                title: c.title,
+                description: c.description,
+                count,
+                size,
+                bulk_safe: c.bulk_safe,
+            });
         }
         Ok(out)
     }
@@ -84,15 +92,25 @@ impl Catalog {
     pub fn cleanup_list(&self, key: &str, offset: i64, limit: i64) -> Result<Vec<FileSummary>> {
         let c = category(key)?;
         self.summaries_where(
-            &format!("f.status='active' AND {} ORDER BY f.size DESC LIMIT {} OFFSET {}", c.where_sql, limit.clamp(1, 5000), offset.max(0)),
+            &format!(
+                "f.status='active' AND {} ORDER BY f.size DESC LIMIT {} OFFSET {}",
+                c.where_sql,
+                limit.clamp(1, 5000),
+                offset.max(0)
+            ),
             &[],
         )
     }
 
     pub fn cleanup_ids(&self, key: &str) -> Result<Vec<i64>> {
         let c = category(key)?;
-        let mut st = self.conn.prepare(&format!("SELECT f.id FROM files f WHERE f.status='active' AND {}", c.where_sql))?;
-        let ids = st.query_map([], |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
+        let mut st = self.conn.prepare(&format!(
+            "SELECT f.id FROM files f WHERE f.status='active' AND {}",
+            c.where_sql
+        ))?;
+        let ids = st
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
         Ok(ids)
     }
 
@@ -102,30 +120,54 @@ impl Catalog {
             "SELECT hash, SUM(size)-MAX(size) w FROM files WHERE status='active' AND hash IS NOT NULL AND size>0
              GROUP BY hash HAVING COUNT(*)>1 ORDER BY w DESC LIMIT ?1 OFFSET ?2",
         )?;
-        let hashes = st.query_map(params![limit, offset], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let hashes = st
+            .query_map(params![limit, offset], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         let mut out = vec![];
         for (h, wasted) in hashes {
-            let files = self.summaries_where("f.status='active' AND f.hash=?1 ORDER BY length(f.rel_path), f.id", &[&h])?;
+            let files = self.summaries_where(
+                "f.status='active' AND f.hash=?1 ORDER BY length(f.rel_path), f.id",
+                &[&h],
+            )?;
             let keep: Option<i64> = self.conn.query_row(
                 &format!("SELECT f.id FROM files f WHERE f.hash=?1 AND f.status='active' AND NOT ({EXTRA_COPY}) LIMIT 1"),
                 [&h],
                 |r| r.get(0),
             ).ok();
             let keep_id = keep.unwrap_or(files[0].id);
-            out.push(DupGroup { files, keep_id, wasted });
+            out.push(DupGroup {
+                files,
+                keep_id,
+                wasted,
+            });
         }
         Ok(out)
     }
 
     /// Visually similar images (resized, re-saved, slightly edited, bursts).
-    pub fn similar_groups(&self, max_distance: u32, offset: usize, limit: usize) -> Result<Vec<DupGroup>> {
+    pub fn similar_groups(
+        &self,
+        max_distance: u32,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<DupGroup>> {
         let mut st = self.conn.prepare(
             "SELECT f.id, f.phash FROM files f WHERE f.status='active' AND f.phash IS NOT NULL
  ORDER BY f.id",
         )?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
         // Skip near-flat images (all-black/white frames hash to ~0 and match everything).
-        let rows: Vec<(i64, i64)> = rows.into_iter().filter(|(_, h)| { let c = (*h as u64).count_ones(); (6..=58).contains(&c) }).collect();
+        let rows: Vec<(i64, i64)> = rows
+            .into_iter()
+            .filter(|(_, h)| {
+                let c = (*h as u64).count_ones();
+                (6..=58).contains(&c)
+            })
+            .collect();
         let hashes: Vec<i64> = rows.iter().map(|r| r.1).collect();
         let mut groups = phash::group(&hashes, max_distance);
         // only groups that aren't purely exact duplicates
@@ -133,15 +175,32 @@ impl Catalog {
         groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
         for g in groups.into_iter() {
             let ids: Vec<i64> = g.iter().map(|i| rows[*i].0).collect();
-            let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-            let files = self.summaries_where(&format!("f.id IN ({list}) ORDER BY COALESCE(f.width*f.height,0) DESC, f.size DESC"), &[])?;
-            let distinct: std::collections::HashSet<_> = self.conn.prepare(&format!("SELECT hash FROM files WHERE id IN ({list})"))?
-                .query_map([], |r| r.get::<_, Option<String>>(0))?.filter_map(|x| x.ok()).collect();
+            let list = ids
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let files = self.summaries_where(
+                &format!(
+                    "f.id IN ({list}) ORDER BY COALESCE(f.width*f.height,0) DESC, f.size DESC"
+                ),
+                &[],
+            )?;
+            let distinct: std::collections::HashSet<_> = self
+                .conn
+                .prepare(&format!("SELECT hash FROM files WHERE id IN ({list})"))?
+                .query_map([], |r| r.get::<_, Option<String>>(0))?
+                .filter_map(|x| x.ok())
+                .collect();
             if distinct.len() < 2 {
                 continue;
             }
             let wasted = files.iter().skip(1).map(|f| f.size).sum();
-            out.push(DupGroup { keep_id: files[0].id, files, wasted });
+            out.push(DupGroup {
+                keep_id: files[0].id,
+                files,
+                wasted,
+            });
         }
         Ok(out.into_iter().skip(offset).take(limit).collect())
     }
@@ -171,7 +230,8 @@ impl Catalog {
             })();
             match res {
                 Ok(()) => {
-                    self.conn.execute("UPDATE files SET status='trashed' WHERE id=?1", [id])?;
+                    self.conn
+                        .execute("UPDATE files SET status='trashed' WHERE id=?1", [id])?;
                     rep.moved += 1;
                     rep.bytes += size;
                 }
@@ -205,7 +265,8 @@ impl Catalog {
             })();
             match res {
                 Ok(()) => {
-                    self.conn.execute("UPDATE files SET status='active' WHERE id=?1", [id])?;
+                    self.conn
+                        .execute("UPDATE files SET status='active' WHERE id=?1", [id])?;
                     rep.moved += 1;
                     rep.bytes += size;
                 }
@@ -219,7 +280,16 @@ impl Catalog {
     pub fn empty_trash(&self) -> Result<TrashReport> {
         let mut rep = TrashReport::default();
         let mut st = self.conn.prepare("SELECT f.id, r.path, f.rel_path, f.size FROM files f JOIN roots r ON r.id=f.root_id WHERE f.status='trashed'")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         for (id, root, rel, size) in rows {
             let p = Path::new(&root).join(TRASH_DIR).join(&rel);
             match std::fs::remove_file(&p) {
@@ -230,8 +300,10 @@ impl Catalog {
                     continue;
                 }
             }
-            self.conn.execute("UPDATE files SET status='deleted' WHERE id=?1", [id])?;
-            self.conn.execute("DELETE FROM file_labels WHERE file_id=?1", [id])?;
+            self.conn
+                .execute("UPDATE files SET status='deleted' WHERE id=?1", [id])?;
+            self.conn
+                .execute("DELETE FROM file_labels WHERE file_id=?1", [id])?;
             rep.moved += 1;
             rep.bytes += size;
         }
@@ -244,11 +316,12 @@ impl Catalog {
         }
         Ok(rep)
     }
-
 }
 
 fn remove_empty_dirs(p: &Path) -> bool {
-    let Ok(rd) = std::fs::read_dir(p) else { return false };
+    let Ok(rd) = std::fs::read_dir(p) else {
+        return false;
+    };
     let mut empty = true;
     for e in rd.flatten() {
         let path = e.path();

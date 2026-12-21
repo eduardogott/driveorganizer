@@ -11,19 +11,30 @@ use serde::Deserialize;
 /// create a hierarchy; the returned id is the leaf.
 pub fn ensure_label_tx(conn: &Connection, kind: LabelKind, name: &str) -> Result<i64> {
     let mut parent: Option<i64> = None;
-    let parts: Vec<&str> = name.split('/').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = name
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
     if parts.is_empty() {
         bail!("empty label name");
     }
     for part in parts {
         let f = fold(part);
         let found: Option<(i64, Option<i64>)> = conn
-            .query_row("SELECT id, parent_id FROM labels WHERE kind=?1 AND name_fold=?2", params![kind.as_str(), f], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT id, parent_id FROM labels WHERE kind=?1 AND name_fold=?2",
+                params![kind.as_str(), f],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
         let id = match found {
             Some((id, p)) => {
                 if p.is_none() && parent.is_some() {
-                    conn.execute("UPDATE labels SET parent_id=?1 WHERE id=?2", params![parent, id])?;
+                    conn.execute(
+                        "UPDATE labels SET parent_id=?1 WHERE id=?2",
+                        params![parent, id],
+                    )?;
                 }
                 id
             }
@@ -50,16 +61,18 @@ pub struct LabelPatch {
     pub start_at: Option<i64>,
     pub end_at: Option<i64>,
     pub notes: Option<String>,
+    /// "1950", "1950-03" or "1950-03-21"; empty string clears it.
+    pub birth_date: Option<String>,
 }
 
-const LABEL_COLS: &str = "l.id, l.kind, l.name, l.parent_id, l.lat, l.lon, l.start_at, l.end_at, l.notes,
+const LABEL_COLS: &str = "l.id, l.kind, l.name, l.parent_id, l.lat, l.lon, l.start_at, l.end_at, l.notes, l.birth_date,
     (SELECT COUNT(*) FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE fl.label_id=l.id AND f.status='active'),
     (SELECT f.thumb FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE fl.label_id=l.id AND f.thumb IS NOT NULL AND f.status='active' ORDER BY f.favorite DESC, f.rating DESC LIMIT 1)";
 
 impl Catalog {
     fn label_from_row(&self, r: &rusqlite::Row) -> rusqlite::Result<Label> {
         let kind: String = r.get(1)?;
-        let cover: Option<String> = r.get(10)?;
+        let cover: Option<String> = r.get(11)?;
         Ok(Label {
             id: r.get(0)?,
             kind: LabelKind::parse(&kind).unwrap_or(LabelKind::Tag),
@@ -70,7 +83,8 @@ impl Catalog {
             start_at: r.get(6)?,
             end_at: r.get(7)?,
             notes: r.get(8)?,
-            count: r.get(9)?,
+            birth_date: r.get(9)?,
+            count: r.get(10)?,
             cover: cover.map(|c| self.thumbs_dir.join(c).to_string_lossy().to_string()),
         })
     }
@@ -84,7 +98,9 @@ impl Catalog {
 
     pub fn label(&self, id: i64) -> Result<Label> {
         let sql = format!("SELECT {LABEL_COLS} FROM labels l WHERE l.id=?1");
-        Ok(self.conn.query_row(&sql, [id], |r| self.label_from_row(r))?)
+        Ok(self
+            .conn
+            .query_row(&sql, [id], |r| self.label_from_row(r))?)
     }
 
     pub fn labels_of_file(&self, file_id: i64) -> Result<Vec<Label>> {
@@ -105,16 +121,29 @@ impl Catalog {
             if name.is_empty() {
                 bail!("empty name");
             }
-            let kind: String = self.conn.query_row("SELECT kind FROM labels WHERE id=?1", [id], |r| r.get(0))?;
-            let clash: Option<i64> = self.conn.query_row("SELECT id FROM labels WHERE kind=?1 AND name_fold=?2 AND id<>?3", params![kind, fold(name), id], |r| r.get(0)).optional()?;
+            let kind: String =
+                self.conn
+                    .query_row("SELECT kind FROM labels WHERE id=?1", [id], |r| r.get(0))?;
+            let clash: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT id FROM labels WHERE kind=?1 AND name_fold=?2 AND id<>?3",
+                    params![kind, fold(name), id],
+                    |r| r.get(0),
+                )
+                .optional()?;
             if let Some(other) = clash {
                 bail!("a {kind} named \"{name}\" already exists (id {other}) — use merge instead");
             }
-            self.conn.execute("UPDATE labels SET name=?1, name_fold=?2 WHERE id=?3", params![name, fold(name), id])?;
+            self.conn.execute(
+                "UPDATE labels SET name=?1, name_fold=?2 WHERE id=?3",
+                params![name, fold(name), id],
+            )?;
         }
         if let Some(pid) = p.parent_id {
             if pid == 0 {
-                self.conn.execute("UPDATE labels SET parent_id=NULL WHERE id=?1", [id])?;
+                self.conn
+                    .execute("UPDATE labels SET parent_id=NULL WHERE id=?1", [id])?;
             } else {
                 // prevent cycles
                 let mut cur = Some(pid);
@@ -122,19 +151,52 @@ impl Catalog {
                     if c == id {
                         bail!("a label cannot be inside itself");
                     }
-                    cur = self.conn.query_row("SELECT parent_id FROM labels WHERE id=?1", [c], |r| r.get(0)).optional()?.flatten();
+                    cur = self
+                        .conn
+                        .query_row("SELECT parent_id FROM labels WHERE id=?1", [c], |r| {
+                            r.get(0)
+                        })
+                        .optional()?
+                        .flatten();
                 }
-                self.conn.execute("UPDATE labels SET parent_id=?1 WHERE id=?2", params![pid, id])?;
+                self.conn.execute(
+                    "UPDATE labels SET parent_id=?1 WHERE id=?2",
+                    params![pid, id],
+                )?;
             }
         }
         if p.lat.is_some() || p.lon.is_some() {
-            self.conn.execute("UPDATE labels SET lat=?1, lon=?2 WHERE id=?3", params![p.lat, p.lon, id])?;
+            self.conn.execute(
+                "UPDATE labels SET lat=?1, lon=?2 WHERE id=?3",
+                params![p.lat, p.lon, id],
+            )?;
         }
         if p.start_at.is_some() || p.end_at.is_some() {
-            self.conn.execute("UPDATE labels SET start_at=?1, end_at=?2 WHERE id=?3", params![p.start_at, p.end_at, id])?;
+            self.conn.execute(
+                "UPDATE labels SET start_at=?1, end_at=?2 WHERE id=?3",
+                params![p.start_at, p.end_at, id],
+            )?;
+        }
+        if let Some(b) = &p.birth_date {
+            let b = b.trim();
+            if b.is_empty() {
+                self.conn
+                    .execute("UPDATE labels SET birth_date=NULL WHERE id=?1", [id])?;
+            } else {
+                let Some(b) = crate::db::normalize_birth(b) else {
+                    bail!("birth date \"{b}\" not understood — use 1950, 1950-03 or 1950-03-21");
+                };
+                self.conn.execute(
+                    "UPDATE labels SET birth_date=?1 WHERE id=?2",
+                    params![b, id],
+                )?;
+            }
         }
         if let Some(n) = &p.notes {
-            self.conn.execute("UPDATE labels SET notes=?1 WHERE id=?2", params![Some(n.as_str()).filter(|s| !s.trim().is_empty()), id])?;
+            self.conn.execute(
+                "UPDATE labels SET notes=?1 WHERE id=?2",
+                params![Some(n.as_str()).filter(|s| !s.trim().is_empty()), id],
+            )?;
         }
         self.label(id)
     }
@@ -152,7 +214,10 @@ impl Catalog {
         }
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("INSERT OR IGNORE INTO file_labels(file_id, label_id, source) SELECT file_id, ?2, source FROM file_labels WHERE label_id=?1", params![from, into])?;
-        tx.execute("UPDATE labels SET parent_id=?2 WHERE parent_id=?1", params![from, into])?;
+        tx.execute(
+            "UPDATE labels SET parent_id=?2 WHERE parent_id=?1",
+            params![from, into],
+        )?;
         tx.execute("DELETE FROM labels WHERE id=?1", [from])?;
         tx.commit()?;
         Ok(())
@@ -162,7 +227,9 @@ impl Catalog {
         let tx = self.conn.unchecked_transaction()?;
         let mut n = 0;
         {
-            let mut st = tx.prepare("INSERT OR IGNORE INTO file_labels(file_id, label_id, source) VALUES (?1,?2,?3)")?;
+            let mut st = tx.prepare(
+                "INSERT OR IGNORE INTO file_labels(file_id, label_id, source) VALUES (?1,?2,?3)",
+            )?;
             for id in file_ids {
                 n += st.execute(params![id, label_id, source])?;
             }
@@ -191,7 +258,13 @@ impl Catalog {
     }
 
     /// Label every media file in a folder (optionally including subfolders).
-    pub fn assign_folder(&self, root_id: i64, dir: &str, recursive: bool, label_id: i64) -> Result<usize> {
+    pub fn assign_folder(
+        &self,
+        root_id: i64,
+        dir: &str,
+        recursive: bool,
+        label_id: i64,
+    ) -> Result<usize> {
         let like = format!("{}/%", dir.replace('%', "\\%").replace('_', "\\_"));
         Ok(self.conn.execute(
             "INSERT OR IGNORE INTO file_labels(file_id, label_id, source)

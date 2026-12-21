@@ -37,13 +37,25 @@ pub struct PlaceSuggestion {
 impl Catalog {
     /// Split the timeline wherever there is a gap longer than `gap_hours`.
     /// Only reliable dates are used (not file modification times).
-    pub fn event_suggestions(&self, gap_hours: f64, min_files: usize, only_unlabelled: bool) -> Result<Vec<EventSuggestion>> {
+    pub fn event_suggestions(
+        &self,
+        gap_hours: f64,
+        min_files: usize,
+        only_unlabelled: bool,
+    ) -> Result<Vec<EventSuggestion>> {
         let mut st = self.conn.prepare(
             "SELECT id, taken_at, thumb, dir FROM files WHERE status='active' AND kind IN ('image','raw','video')
              AND taken_at IS NOT NULL AND taken_src IN ('exif','sidecar','video','filename','manual') ORDER BY taken_at",
         )?;
         let rows = st
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?)))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let gap = (gap_hours * 3600.0) as i64;
         let mut clusters: Vec<Vec<usize>> = vec![];
@@ -66,7 +78,9 @@ impl Catalog {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .ok();
-            let existing_event = existing.filter(|(_, n)| *n * 2 >= c.len() as i64).map(|(n, _)| n);
+            let existing_event = existing
+                .filter(|(_, n)| *n * 2 >= c.len() as i64)
+                .map(|(n, _)| n);
             if only_unlabelled && existing_event.is_some() {
                 continue;
             }
@@ -74,25 +88,60 @@ impl Catalog {
             for i in &c {
                 *dirs.entry(rows[*i].3.as_str()).or_default() += 1;
             }
-            let folder_hint = dirs.into_iter().max_by_key(|(_, n)| *n).map(|(d, _)| d.rsplit('/').next().unwrap_or(d).to_string()).filter(|d| !d.is_empty());
+            let folder_hint = dirs
+                .into_iter()
+                .max_by_key(|(_, n)| *n)
+                .map(|(d, _)| d.rsplit('/').next().unwrap_or(d).to_string())
+                .filter(|d| !d.is_empty());
             let step = (c.len() / 6).max(1);
-            let samples = c.iter().step_by(step).filter_map(|i| rows[*i].2.as_ref()).take(6).map(|t| self.thumbs_dir.join(t).to_string_lossy().to_string()).collect();
-            out.push(EventSuggestion { start_at: first.1, end_at: last.1, count: c.len() as i64, samples, folder_hint, existing_event });
+            let samples = c
+                .iter()
+                .step_by(step)
+                .filter_map(|i| rows[*i].2.as_ref())
+                .take(6)
+                .map(|t| self.thumbs_dir.join(t).to_string_lossy().to_string())
+                .collect();
+            out.push(EventSuggestion {
+                start_at: first.1,
+                end_at: last.1,
+                count: c.len() as i64,
+                samples,
+                folder_hint,
+                existing_event,
+            });
         }
         out.reverse(); // newest first
         Ok(out)
     }
 
     /// Bucket GPS positions into cells of roughly `cell_km` and merge neighbours.
-    pub fn place_suggestions(&self, cell_km: f64, min_files: usize, only_unlabelled: bool) -> Result<Vec<PlaceSuggestion>> {
+    pub fn place_suggestions(
+        &self,
+        cell_km: f64,
+        min_files: usize,
+        only_unlabelled: bool,
+    ) -> Result<Vec<PlaceSuggestion>> {
         let mut st = self.conn.prepare(
             "SELECT id, lat, lon, taken_at, thumb FROM files WHERE status='active' AND lat IS NOT NULL AND lon IS NOT NULL",
         )?;
         let rows = st
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<String>>(4)?)))?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let deg = cell_km.max(0.05) / 111.0;
-        let key = |lat: f64, lon: f64| ((lat / deg).floor() as i64, (lon / (deg / lat.to_radians().cos().abs().max(0.05))).floor() as i64);
+        let key = |lat: f64, lon: f64| {
+            (
+                (lat / deg).floor() as i64,
+                (lon / (deg / lat.to_radians().cos().abs().max(0.05))).floor() as i64,
+            )
+        };
         let mut cells: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
         for (i, r) in rows.iter().enumerate() {
             cells.entry(key(r.1, r.2)).or_default().push(i);
@@ -124,10 +173,25 @@ impl Catalog {
             let n = members.len() as f64;
             let lat = members.iter().map(|i| rows[*i].1).sum::<f64>() / n;
             let lon = members.iter().map(|i| rows[*i].2).sum::<f64>() / n;
-            let fold = |f: fn(f64, f64) -> f64, init: f64, sel: fn(&(i64, f64, f64, Option<i64>, Option<String>)) -> f64| members.iter().map(|i| sel(&rows[*i])).fold(init, f);
-            let (min_lat, max_lat) = (fold(f64::min, f64::MAX, |r| r.1), fold(f64::max, f64::MIN, |r| r.1));
-            let (min_lon, max_lon) = (fold(f64::min, f64::MAX, |r| r.2), fold(f64::max, f64::MIN, |r| r.2));
-            let ids = members.iter().map(|i| rows[*i].0.to_string()).collect::<Vec<_>>().join(",");
+            let fold =
+                |f: fn(f64, f64) -> f64,
+                 init: f64,
+                 sel: fn(&(i64, f64, f64, Option<i64>, Option<String>)) -> f64| {
+                    members.iter().map(|i| sel(&rows[*i])).fold(init, f)
+                };
+            let (min_lat, max_lat) = (
+                fold(f64::min, f64::MAX, |r| r.1),
+                fold(f64::max, f64::MIN, |r| r.1),
+            );
+            let (min_lon, max_lon) = (
+                fold(f64::min, f64::MAX, |r| r.2),
+                fold(f64::max, f64::MIN, |r| r.2),
+            );
+            let ids = members
+                .iter()
+                .map(|i| rows[*i].0.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
             let existing: Option<(String, i64)> = self
                 .conn
                 .query_row(
@@ -136,15 +200,28 @@ impl Catalog {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .ok();
-            let existing_place = existing.filter(|(_, c)| (*c as f64) * 2.0 >= n).map(|(name, _)| name);
+            let existing_place = existing
+                .filter(|(_, c)| (*c as f64) * 2.0 >= n)
+                .map(|(name, _)| name);
             if only_unlabelled && existing_place.is_some() {
                 continue;
             }
             let step = (members.len() / 6).max(1);
-            let samples = members.iter().step_by(step).filter_map(|i| rows[*i].4.as_ref()).take(6).map(|t| self.thumbs_dir.join(t).to_string_lossy().to_string()).collect();
+            let samples = members
+                .iter()
+                .step_by(step)
+                .filter_map(|i| rows[*i].4.as_ref())
+                .take(6)
+                .map(|t| self.thumbs_dir.join(t).to_string_lossy().to_string())
+                .collect();
             let times: Vec<i64> = members.iter().filter_map(|i| rows[*i].3).collect();
             out.push(PlaceSuggestion {
-                lat, lon, min_lat, max_lat, min_lon, max_lon,
+                lat,
+                lon,
+                min_lat,
+                max_lat,
+                min_lon,
+                max_lon,
                 count: members.len() as i64,
                 first_at: times.iter().min().copied(),
                 last_at: times.iter().max().copied(),
@@ -168,11 +245,22 @@ impl Catalog {
     }
 
     /// Label all media whose GPS falls in a box, and remember the place's centre.
-    pub fn assign_gps_box(&self, min_lat: f64, max_lat: f64, min_lon: f64, max_lon: f64, label_id: i64) -> Result<usize> {
+    pub fn assign_gps_box(
+        &self,
+        min_lat: f64,
+        max_lat: f64,
+        min_lon: f64,
+        max_lon: f64,
+        label_id: i64,
+    ) -> Result<usize> {
         let pad = 0.0005;
         self.conn.execute(
             "UPDATE labels SET lat=COALESCE(lat, ?1), lon=COALESCE(lon, ?2) WHERE id=?3",
-            params![(min_lat + max_lat) / 2.0, (min_lon + max_lon) / 2.0, label_id],
+            params![
+                (min_lat + max_lat) / 2.0,
+                (min_lon + max_lon) / 2.0,
+                label_id
+            ],
         )?;
         Ok(self.conn.execute(
             "INSERT OR IGNORE INTO file_labels(file_id, label_id, source)
@@ -185,7 +273,15 @@ impl Catalog {
     /// that don't have a place yet.
     pub fn apply_places_by_gps(&self, radius_km: f64) -> Result<usize> {
         let mut st = self.conn.prepare("SELECT id, lat, lon FROM labels WHERE kind='place' AND lat IS NOT NULL AND lon IS NOT NULL")?;
-        let places = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let places = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         let mut n = 0;
         for (id, lat, lon) in places {
             let dlat = radius_km / 111.0;

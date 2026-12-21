@@ -4,8 +4,8 @@
 
 use organizer_core::cleanup::{CleanupCategory, DupGroup, TrashReport};
 use organizer_core::cluster::{EventSuggestion, PlaceSuggestion};
-use organizer_core::db::FolderInfo;
 use organizer_core::compress::{CompressOptions, OriginalsInfo};
+use organizer_core::db::FolderInfo;
 use organizer_core::job::{CancelFlag, Progress};
 use organizer_core::labels::LabelPatch;
 use organizer_core::scan::ScanOptions;
@@ -96,7 +96,9 @@ fn remove_root(state: State<AppState>, id: i64) -> Res<()> {
 /// Start a background job; only one at a time.
 fn spawn_job<F, R>(app: AppHandle, name: &str, f: F) -> Res<()>
 where
-    F: FnOnce(&Catalog, &CancelFlag, &(dyn Fn(Progress) + Sync)) -> anyhow::Result<R> + Send + 'static,
+    F: FnOnce(&Catalog, &CancelFlag, &(dyn Fn(Progress) + Sync)) -> anyhow::Result<R>
+        + Send
+        + 'static,
     R: Serialize + Send + 'static,
 {
     let state = app.state::<AppState>();
@@ -141,7 +143,10 @@ fn start_scan(app: AppHandle, root_id: Option<i64>, options: Option<ScanOptions>
     let opts = options.unwrap_or_default();
     spawn_job(app, "scan", move |cat, cancel, progress| {
         let r = match root_id {
-            Some(id) => vec![(id, organizer_core::scan::scan_root(cat, id, &opts, cancel, progress)?)],
+            Some(id) => vec![(
+                id,
+                organizer_core::scan::scan_root(cat, id, &opts, cancel, progress)?,
+            )],
             None => organizer_core::scan::scan_all(cat, &opts, cancel, progress)?,
         };
         cat.write_libraries()?;
@@ -173,7 +178,9 @@ fn file_detail(state: State<AppState>, id: i64) -> Res<FileDetail> {
 
 #[tauri::command]
 fn update_files(state: State<AppState>, ids: Vec<i64>, update: FileUpdate) -> Res<()> {
-    with_cat!(state, |c| ids.iter().try_for_each(|id| c.update_file(*id, &update)))
+    with_cat!(state, |c| ids
+        .iter()
+        .try_for_each(|id| c.update_file(*id, &update)))
 }
 
 #[tauri::command]
@@ -225,7 +232,12 @@ fn unassign(state: State<AppState>, file_ids: Vec<i64>, label_id: i64) -> Res<us
 
 /// Create the label if needed, then attach it to the files.
 #[tauri::command]
-fn assign_new(state: State<AppState>, file_ids: Vec<i64>, kind: String, name: String) -> Res<Label> {
+fn assign_new(
+    state: State<AppState>,
+    file_ids: Vec<i64>,
+    kind: String,
+    name: String,
+) -> Res<Label> {
     let k = self::kind(&kind)?;
     with_cat!(state, |c| {
         let l = c.ensure_label(k, &name)?;
@@ -244,7 +256,14 @@ fn assign_query(state: State<AppState>, query: String, kind: String, name: Strin
 }
 
 #[tauri::command]
-fn assign_folder(state: State<AppState>, root_id: i64, dir: String, recursive: bool, kind: String, name: String) -> Res<usize> {
+fn assign_folder(
+    state: State<AppState>,
+    root_id: i64,
+    dir: String,
+    recursive: bool,
+    kind: String,
+    name: String,
+) -> Res<usize> {
     let k = self::kind(&kind)?;
     with_cat!(state, |c| {
         let l = c.ensure_label(k, &name)?;
@@ -260,7 +279,12 @@ fn cleanup_summary(state: State<AppState>) -> Res<Vec<CleanupCategory>> {
 }
 
 #[tauri::command]
-fn cleanup_list(state: State<AppState>, key: String, offset: i64, limit: i64) -> Res<Vec<FileSummary>> {
+fn cleanup_list(
+    state: State<AppState>,
+    key: String,
+    offset: i64,
+    limit: i64,
+) -> Res<Vec<FileSummary>> {
     with_cat!(state, |c| c.cleanup_list(&key, offset, limit))
 }
 
@@ -278,7 +302,12 @@ fn exact_dupes(state: State<AppState>, offset: i64, limit: i64) -> Res<Vec<DupGr
 }
 
 #[tauri::command]
-fn similar_groups(state: State<AppState>, max_distance: u32, offset: usize, limit: usize) -> Res<Vec<DupGroup>> {
+fn similar_groups(
+    state: State<AppState>,
+    max_distance: u32,
+    offset: usize,
+    limit: usize,
+) -> Res<Vec<DupGroup>> {
     with_cat!(state, |c| c.similar_groups(max_distance, offset, limit))
 }
 
@@ -297,12 +326,20 @@ fn empty_trash(state: State<AppState>) -> Res<TrashReport> {
     with_cat!(state, |c| c.empty_trash())
 }
 
-
 // ---------------- suggestions ----------------
 
 #[tauri::command]
-fn event_suggestions(state: State<AppState>, gap_hours: f64, min_files: usize, only_unlabelled: bool) -> Res<Vec<EventSuggestion>> {
-    with_cat!(state, |c| c.event_suggestions(gap_hours, min_files, only_unlabelled))
+fn event_suggestions(
+    state: State<AppState>,
+    gap_hours: f64,
+    min_files: usize,
+    only_unlabelled: bool,
+) -> Res<Vec<EventSuggestion>> {
+    with_cat!(state, |c| c.event_suggestions(
+        gap_hours,
+        min_files,
+        only_unlabelled
+    ))
 }
 
 #[tauri::command]
@@ -314,12 +351,28 @@ fn name_event(state: State<AppState>, start_at: i64, end_at: i64, name: String) 
 }
 
 #[tauri::command]
-fn place_suggestions(state: State<AppState>, cell_km: f64, min_files: usize, only_unlabelled: bool) -> Res<Vec<PlaceSuggestion>> {
-    with_cat!(state, |c| c.place_suggestions(cell_km, min_files, only_unlabelled))
+fn place_suggestions(
+    state: State<AppState>,
+    cell_km: f64,
+    min_files: usize,
+    only_unlabelled: bool,
+) -> Res<Vec<PlaceSuggestion>> {
+    with_cat!(state, |c| c.place_suggestions(
+        cell_km,
+        min_files,
+        only_unlabelled
+    ))
 }
 
 #[tauri::command]
-fn name_place(state: State<AppState>, min_lat: f64, max_lat: f64, min_lon: f64, max_lon: f64, name: String) -> Res<usize> {
+fn name_place(
+    state: State<AppState>,
+    min_lat: f64,
+    max_lat: f64,
+    min_lon: f64,
+    max_lon: f64,
+    name: String,
+) -> Res<usize> {
     with_cat!(state, |c| {
         let l = c.ensure_label(LabelKind::Place, &name)?;
         c.assign_gps_box(min_lat, max_lat, min_lon, max_lon, l.id)
@@ -336,7 +389,9 @@ fn apply_places(state: State<AppState>, radius_km: f64) -> Res<usize> {
 #[tauri::command]
 fn compress_options(state: State<AppState>) -> Res<CompressOptions> {
     let saved = with_cat!(state, |c| c.setting("compress_options"))?;
-    Ok(saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+    Ok(saved
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
 }
 
 /// (files, bytes) that a compression run with this query would look at.
@@ -347,7 +402,10 @@ fn compress_preview(state: State<AppState>, query: String) -> Res<(i64, i64)> {
 
 #[tauri::command]
 fn start_compress(app: AppHandle, state: State<AppState>, options: CompressOptions) -> Res<()> {
-    with_cat!(state, |c| c.set_setting("compress_options", &serde_json::to_string(&options).unwrap_or_default()))?;
+    with_cat!(state, |c| c.set_setting(
+        "compress_options",
+        &serde_json::to_string(&options).unwrap_or_default()
+    ))?;
     spawn_job(app, "compress", move |cat, cancel, progress| {
         let r = cat.compress(&options, cancel, progress)?;
         cat.write_libraries()?;
@@ -365,7 +423,7 @@ fn delete_originals(state: State<AppState>) -> Res<OriginalsInfo> {
     with_cat!(state, |c| c.delete_originals())
 }
 
-/// Rewrite library.json at the top of every library folder.
+/// Rewrite library.sqlite at the top of every library folder.
 #[tauri::command]
 fn write_library(state: State<AppState>) -> Res<usize> {
     with_cat!(state, |c| c.write_libraries())
@@ -405,11 +463,16 @@ pub fn run() {
             for r in cat.roots()? {
                 let _ = scope.allow_directory(&r.path, true);
             }
-            app.manage(AppState { cat: Mutex::new(cat), data_dir, cancel: CancelFlag::new(), job: Mutex::new(None) });
+            app.manage(AppState {
+                cat: Mutex::new(cat),
+                data_dir,
+                cancel: CancelFlag::new(),
+                job: Mutex::new(None),
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
-            // keep library.json in step with the labels when the app is closed
+            // keep library.sqlite in step with the labels when the app is closed
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 if let Some(state) = window.try_state::<AppState>() {
                     if let Ok(c) = state.cat.lock() {
@@ -419,12 +482,50 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, stats, roots, add_root, remove_root, start_scan, cancel_job,
-            search, search_ids, file_detail, update_files, shift_dates, folders,
-            labels, ensure_label, update_label, delete_label, merge_labels, assign, unassign, assign_new, assign_query, assign_folder,
-            cleanup_summary, cleanup_list, trash_category, exact_dupes, similar_groups, trash, restore, empty_trash,
-            event_suggestions, name_event, place_suggestions, name_place, apply_places,
-            compress_options, compress_preview, start_compress, originals_info, delete_originals, write_library, reveal, open_path
+            app_info,
+            stats,
+            roots,
+            add_root,
+            remove_root,
+            start_scan,
+            cancel_job,
+            search,
+            search_ids,
+            file_detail,
+            update_files,
+            shift_dates,
+            folders,
+            labels,
+            ensure_label,
+            update_label,
+            delete_label,
+            merge_labels,
+            assign,
+            unassign,
+            assign_new,
+            assign_query,
+            assign_folder,
+            cleanup_summary,
+            cleanup_list,
+            trash_category,
+            exact_dupes,
+            similar_groups,
+            trash,
+            restore,
+            empty_trash,
+            event_suggestions,
+            name_event,
+            place_suggestions,
+            name_place,
+            apply_places,
+            compress_options,
+            compress_preview,
+            start_compress,
+            originals_info,
+            delete_originals,
+            write_library,
+            reveal,
+            open_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running Drive Organizer");

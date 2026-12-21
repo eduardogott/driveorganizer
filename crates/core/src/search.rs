@@ -20,7 +20,10 @@ impl Catalog {
         let (c, _) = compile(query)?;
         let base = "FROM files f JOIN roots r ON r.id=f.root_id";
         let (total, total_size): (i64, i64) = self.conn.query_row(
-            &format!("SELECT COUNT(*), COALESCE(SUM(f.size),0) {base} WHERE {}", c.where_sql),
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(f.size),0) {base} WHERE {}",
+                c.where_sql
+            ),
             params_from_iter(c.params.iter()),
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -34,7 +37,9 @@ impl Catalog {
         );
         let mut st = self.conn.prepare(&sql)?;
         let items = st
-            .query_map(params_from_iter(c.params.iter()), |r| self.summary_from_row(r))?
+            .query_map(params_from_iter(c.params.iter()), |r| {
+                self.summary_from_row(r)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         let mut st = self.conn.prepare(&format!(
             "SELECT CAST(strftime('%Y', f.taken_at, 'unixepoch') AS INTEGER) y, COUNT(*) {base}
@@ -42,16 +47,29 @@ impl Catalog {
             c.where_sql
         ))?;
         let years = st
-            .query_map(params_from_iter(c.params.iter()), |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params_from_iter(c.params.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(SearchResult { total, total_size, offset, items, years })
+        Ok(SearchResult {
+            total,
+            total_size,
+            offset,
+            items,
+            years,
+        })
     }
 
     pub fn search_ids(&self, query: &str) -> Result<Vec<i64>> {
         let (c, _) = compile(query)?;
-        let sql = format!("SELECT f.id FROM files f WHERE {} ORDER BY {}", c.where_sql, c.order_sql);
+        let sql = format!(
+            "SELECT f.id FROM files f WHERE {} ORDER BY {}",
+            c.where_sql, c.order_sql
+        );
         let mut st = self.conn.prepare(&sql)?;
-        let ids = st.query_map(params_from_iter(c.params.iter()), |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
+        let ids = st
+            .query_map(params_from_iter(c.params.iter()), |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
         Ok(ids)
     }
 }

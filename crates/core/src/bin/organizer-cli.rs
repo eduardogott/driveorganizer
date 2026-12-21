@@ -14,13 +14,20 @@ fn default_data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("ORGANIZER_DATA") {
         return d.into();
     }
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
     if cfg!(target_os = "windows") {
         PathBuf::from(std::env::var("APPDATA").unwrap_or(home)).join(APP_ID)
     } else if cfg!(target_os = "macos") {
-        PathBuf::from(home).join("Library/Application Support").join(APP_ID)
+        PathBuf::from(home)
+            .join("Library/Application Support")
+            .join(APP_ID)
     } else {
-        std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(home).join(".local/share")).join(APP_ID)
+        std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(home).join(".local/share"))
+            .join(APP_ID)
     }
 }
 
@@ -36,7 +43,9 @@ fn human(n: i64) -> String {
 }
 
 fn date(t: Option<i64>) -> String {
-    t.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_else(|| "—".into())
+    t.and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "—".into())
 }
 
 const HELP: &str = "organizer-cli — Drive Organizer from the terminal
@@ -53,10 +62,11 @@ USAGE: organizer-cli [--data DIR] <command> [args]
   places [cell_km] [min]      suggested places from GPS clusters
   label <kind> <name> <query> label every result of a query (kind: person|place|event|tag)
   labels                      list labels
+  born <person> <date>        set a birth date (1950, 1950-03 or 1950-03-21; empty clears)
   compress [query]            shrink photos/videos in place (default: all not yet compressed)
   originals                   size of replaced originals waiting in .organizer-originals
   delete-originals            delete them for good (the originals stay on Google Drive)
-  library                     rewrite library.json at the top of every library folder
+  library                     rewrite library.sqlite at the top of every library folder
 
 Data dir defaults to the app's (override with --data or ORGANIZER_DATA).";
 
@@ -93,13 +103,21 @@ fn main() -> Result<()> {
             }
             for f in rest {
                 let id = cat.add_root(&PathBuf::from(f))?;
-                let r = organizer_core::scan::scan_root(&cat, id, &ScanOptions::default(), &cancel, &progress)?;
+                let r = organizer_core::scan::scan_root(
+                    &cat,
+                    id,
+                    &ScanOptions::default(),
+                    &cancel,
+                    &progress,
+                )?;
                 println!("{f}: {r:#?}");
                 cat.write_library(id)?;
             }
         }
         "rescan" => {
-            for (id, r) in organizer_core::scan::scan_all(&cat, &ScanOptions::default(), &cancel, &progress)? {
+            for (id, r) in
+                organizer_core::scan::scan_all(&cat, &ScanOptions::default(), &cancel, &progress)?
+            {
                 println!("root {id}: {r:#?}");
             }
         }
@@ -109,57 +127,136 @@ fn main() -> Result<()> {
             for k in &s.by_kind {
                 println!("  {:<9} {:>8}  {:>10}", k.kind, k.count, human(k.size));
             }
-            println!("media: {}  dated: {}  gps: {}  labelled: {}  compressed: {} (saved {})", s.media_files, s.with_date, s.with_gps, s.labelled, s.compressed, human(s.saved_bytes));
-            println!("trash: {} files, {}", s.trashed_files, human(s.trashed_size));
+            println!(
+                "media: {}  dated: {}  gps: {}  labelled: {}  compressed: {} (saved {})",
+                s.media_files,
+                s.with_date,
+                s.with_gps,
+                s.labelled,
+                s.compressed,
+                human(s.saved_bytes)
+            );
+            println!(
+                "trash: {} files, {}",
+                s.trashed_files,
+                human(s.trashed_size)
+            );
         }
         "search" => {
             let q = rest.join(" ");
             let r = cat.search(&q, 0, 200)?;
             println!("{} results ({})", r.total, human(r.total_size));
             for f in r.items {
-                println!("{:>7}  {}  {:<6} {}", f.id, date(f.taken_at), f.kind, f.rel_path);
+                println!(
+                    "{:>7}  {}  {:<6} {}",
+                    f.id,
+                    date(f.taken_at),
+                    f.kind,
+                    f.rel_path
+                );
             }
         }
         "cleanup" => {
             for c in cat.cleanup_summary()? {
-                println!("{:<12} {:>7} files {:>10}   {}", c.key, c.count, human(c.size), c.title);
+                println!(
+                    "{:<12} {:>7} files {:>10}   {}",
+                    c.key,
+                    c.count,
+                    human(c.size),
+                    c.title
+                );
             }
             let sim = cat.similar_groups(6, 0, 10000)?;
-            println!("{:<12} {:>7} groups of visually similar photos", "similar", sim.len());
+            println!(
+                "{:<12} {:>7} groups of visually similar photos",
+                "similar",
+                sim.len()
+            );
         }
         "trash-category" => {
             let key = rest.first().map(String::as_str).unwrap_or("");
             let ids = cat.cleanup_ids(key)?;
             let r = cat.trash(&ids)?;
-            println!("moved {} files ({}) to trash; {} errors", r.moved, human(r.bytes), r.errors.len());
+            println!(
+                "moved {} files ({}) to trash; {} errors",
+                r.moved,
+                human(r.bytes),
+                r.errors.len()
+            );
         }
         "events" => {
             let gap = rest.first().and_then(|s| s.parse().ok()).unwrap_or(6.0);
             let min = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(10);
             for e in cat.event_suggestions(gap, min, false)? {
-                println!("{} → {}  {:>5} files  {}  {}", date(Some(e.start_at)), date(Some(e.end_at)), e.count, e.folder_hint.unwrap_or_default(), e.existing_event.map(|x| format!("[{x}]")).unwrap_or_default());
+                println!(
+                    "{} → {}  {:>5} files  {}  {}",
+                    date(Some(e.start_at)),
+                    date(Some(e.end_at)),
+                    e.count,
+                    e.folder_hint.unwrap_or_default(),
+                    e.existing_event
+                        .map(|x| format!("[{x}]"))
+                        .unwrap_or_default()
+                );
             }
         }
         "places" => {
             let km = rest.first().and_then(|s| s.parse().ok()).unwrap_or(2.0);
             let min = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(5);
             for p in cat.place_suggestions(km, min, false)? {
-                println!("{:>9.4},{:>9.4}  {:>5} files  {} → {} {}", p.lat, p.lon, p.count, date(p.first_at), date(p.last_at), p.existing_place.unwrap_or_default());
+                println!(
+                    "{:>9.4},{:>9.4}  {:>5} files  {} → {} {}",
+                    p.lat,
+                    p.lon,
+                    p.count,
+                    date(p.first_at),
+                    date(p.last_at),
+                    p.existing_place.unwrap_or_default()
+                );
             }
         }
         "label" => {
             if rest.len() < 3 {
                 bail!("label <kind> <name> <query>");
             }
-            let kind = LabelKind::parse(&rest[0]).ok_or_else(|| anyhow::anyhow!("kind must be person, place, event or tag"))?;
+            let kind = LabelKind::parse(&rest[0])
+                .ok_or_else(|| anyhow::anyhow!("kind must be person, place, event or tag"))?;
             let l = cat.ensure_label(kind, &rest[1])?;
             let n = cat.assign_query(&rest[2..].join(" "), l.id)?;
             println!("labelled {n} files as {} \"{}\"", kind.as_str(), l.name);
         }
         "labels" => {
             for l in cat.labels(None)? {
-                println!("{:>5} {:<7} {:<30} {:>6}", l.id, l.kind.as_str(), l.name, l.count);
+                let born = l
+                    .birth_date
+                    .map(|b| format!("  born {b}"))
+                    .unwrap_or_default();
+                println!(
+                    "{:>5} {:<7} {:<30} {:>6}{born}",
+                    l.id,
+                    l.kind.as_str(),
+                    l.name,
+                    l.count
+                );
             }
+        }
+        "born" => {
+            if rest.len() != 2 {
+                bail!("born <person> <date>");
+            }
+            let l = cat.ensure_label(LabelKind::Person, &rest[0])?;
+            let patch = organizer_core::labels::LabelPatch {
+                birth_date: Some(rest[1].clone()),
+                ..Default::default()
+            };
+            cat.update_label(l.id, &patch)?;
+            println!(
+                "{}: born {}",
+                l.name,
+                cat.label(l.id)?
+                    .birth_date
+                    .unwrap_or_else(|| "(cleared)".into())
+            );
         }
         "compress" => {
             let mut o = CompressOptions::default();
@@ -169,7 +266,13 @@ fn main() -> Result<()> {
             let r = cat.compress(&o, &cancel, &progress)?;
             println!(
                 "{} files: {} replaced, {} left as they were, {} skipped, {} errors — {} → {}",
-                r.processed, r.replaced, r.kept, r.skipped, r.errors.len(), human(r.bytes_before as i64), human(r.bytes_after as i64)
+                r.processed,
+                r.replaced,
+                r.kept,
+                r.skipped,
+                r.errors.len(),
+                human(r.bytes_before as i64),
+                human(r.bytes_after as i64)
             );
             for e in r.errors.iter().take(20) {
                 println!("  ! {e}");
@@ -182,10 +285,14 @@ fn main() -> Result<()> {
         }
         "delete-originals" => {
             let i = cat.delete_originals()?;
-            println!("deleted {} originals, freed {}", i.files, human(i.bytes as i64));
+            println!(
+                "deleted {} originals, freed {}",
+                i.files,
+                human(i.bytes as i64)
+            );
         }
         "library" => {
-            println!("library.json: {} files", cat.write_libraries()?);
+            println!("library.sqlite: {} files", cat.write_libraries()?);
         }
         "help" | "--help" | "-h" => println!("{HELP}"),
         other => bail!("unknown command {other}\n\n{HELP}"),

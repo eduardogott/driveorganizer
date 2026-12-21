@@ -286,7 +286,7 @@ async function renderDetail() {
       ${d.error ? `<dt>Error</dt><dd style="color:var(--danger)">${esc(d.error)}</dd>` : ""}
     </dl>
     <div class="section"><h4>Labels</h4>
-      <div class="chips">${d.labels.map(chipHTML).join("") || `<span class="muted small">none yet</span>`}</div>
+      <div class="chips">${d.labels.map((l) => chipHTML(l, d.taken_at)).join("") || `<span class="muted small">none yet</span>`}</div>
       ${addLabelHTML()}
     </div>
     <div class="section"><h4>Notes</h4><textarea id="d-notes" placeholder="Who, where, what happened…">${esc(d.notes || "")}</textarea></div>
@@ -330,8 +330,19 @@ function parseShift(s) {
   return any ? total : 0;
 }
 
-function chipHTML(l) {
-  return `<span class="chip ${l.kind}" data-label="${l.id}" title="${esc(KIND_NAMES[l.kind])} — click to search"><b>${esc(l.name)}</b><button class="x" title="Remove">×</button></span>`;
+// Age (whole years) of someone born `birth` ("1950", "1950-03", "1950-03-21")
+// in a photo taken at `taken` (naive local time as unix seconds). Same rule as the catalog.
+function ageAt(birth, taken) {
+  if (!birth || taken == null) return null;
+  const [y, m = 7, d = m === 7 && birth.length === 4 ? 1 : 15] = birth.split("-").map(Number);
+  const t = new Date(taken * 1000);
+  let age = t.getUTCFullYear() - y;
+  if (t.getUTCMonth() + 1 < m || (t.getUTCMonth() + 1 === m && t.getUTCDate() < d)) age--;
+  return age;
+}
+function chipHTML(l, taken) {
+  const age = l.kind === "person" ? ageAt(l.birth_date, taken) : null;
+  return `<span class="chip ${l.kind}" data-label="${l.id}" title="${esc(KIND_NAMES[l.kind])}${l.birth_date ? `, born ${esc(l.birth_date)}` : ""} — click to search"><b>${esc(l.name)}</b>${age != null ? ` <span class="muted">(${age})</span>` : ""}<button class="x" title="Remove">×</button></span>`;
 }
 function addLabelHTML() {
   return `<div class="addlabel">${KINDS.map((k) => `<span class="k-${k}">${k === "person" ? "＋ Person" : k === "place" ? "＋ Place" : k === "event" ? "＋ Event" : "＋ Tag"}</span><input data-kind="${k}" list="dl-${k}" placeholder="${{ person: "Name (e.g. Vovó Maria)", place: "Brasil/Bahia/Salvador", event: "Natal 2008", tag: "praia, aniversário…" }[k]}">`).join("")}</div>`;
@@ -390,7 +401,7 @@ async function renderBulk(el, ids) {
   }
   const box = $("#bulk-labels");
   if (!box) return;
-  box.innerHTML = [...seen.values()].map(chipHTML).join("") || `<span class="muted small">none</span>`;
+  box.innerHTML = [...seen.values()].map((l) => chipHTML(l)).join("") || `<span class="muted small">none</span>`;
   wireChips(el, ids);
 }
 
@@ -703,9 +714,10 @@ async function loadLabels() {
   const pathOf = (l) => { const p = [l.name]; let c = l.parent_id, g = 0; while (c && byId.has(c) && g++ < 20) { p.unshift(byId.get(c).name); c = byId.get(c).parent_id; } return p.join(" / "); };
   const rows = all.map((l) => ({ ...l, path: pathOf(l) })).filter((l) => !filt || l.path.toLowerCase().includes(filt)).sort((a, b) => a.path.localeCompare(b.path));
   const opts = (sel, self) => `<option value="0">— top level —</option>` + all.filter((x) => x.id !== self).map((x) => `<option value="${x.id}"${x.id === sel ? " selected" : ""}>${esc(pathOf(x))}</option>`).join("");
-  $("#labels-table").innerHTML = `<tr><th></th><th>Name</th><th class="num">Files</th><th>Inside</th><th>Merge into</th><th></th></tr>` + (rows.map((l) => `<tr data-id="${l.id}">
+  $("#labels-table").innerHTML = `<tr><th></th><th>Name</th>${kind === "person" ? `<th title="1950, 1950-03 or 1950-03-21">Born</th>` : ""}<th class="num">Files</th><th>Inside</th><th>Merge into</th><th></th></tr>` + (rows.map((l) => `<tr data-id="${l.id}">
     <td>${l.cover ? `<img class="cover" src="${src(l.cover)}" alt="">` : ""}</td>
     <td><input data-rename value="${esc(l.name)}" style="width:220px"><div class="muted small">${esc(l.path)}</div></td>
+    ${kind === "person" ? `<td><input data-born value="${esc(l.birth_date || "")}" placeholder="YYYY-MM-DD" style="width:110px"></td>` : ""}
     <td class="num"><a href="#" data-search>${num(l.count)}</a></td>
     <td><select data-parent>${opts(l.parent_id, l.id)}</select></td>
     <td><select data-merge><option value="">—</option>${all.filter((x) => x.id !== l.id).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select></td>
@@ -717,6 +729,7 @@ $("#lab-add").addEventListener("click", async () => { const n = $("#lab-new").va
 $("#labels-table").addEventListener("change", async (e) => {
   const id = +e.target.closest("tr")?.dataset.id; if (!id) return;
   if (e.target.matches("[data-rename]")) { await call("update_label", { id, patch: { name: e.target.value } }); toast("Renamed"); loadLabels(); }
+  if (e.target.matches("[data-born]")) { await call("update_label", { id, patch: { birth_date: e.target.value } }); toast(e.target.value.trim() ? "Birth date saved" : "Birth date cleared"); loadLabels(); }
   if (e.target.matches("[data-parent]")) { await call("update_label", { id, patch: { parent_id: +e.target.value } }); loadLabels(); }
   if (e.target.matches("[data-merge]") && e.target.value) {
     const into = labelCache.find((l) => l.id === +e.target.value), from = labelCache.find((l) => l.id === id);
@@ -777,7 +790,7 @@ $("#orig-delete").addEventListener("click", async () => {
 The compressed versions stay in your library and the originals stay on Google Drive.`))) return;
   const r = await call("delete_originals"); toast(`Deleted ${num(r.files)} originals, freed ${bytes(r.bytes)}`); updateOriginals();
 });
-$("#lib-write").addEventListener("click", async () => { const n = await call("write_library"); toast(`library.json updated (${num(n)} files)`); });
+$("#lib-write").addEventListener("click", async () => { const n = await call("write_library"); toast(`library.sqlite updated (${num(n)} files)`); });
 
 // =====================================================================
 (async function init() {

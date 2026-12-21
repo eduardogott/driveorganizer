@@ -22,8 +22,11 @@ keeps the untouched originals.
   in bulk.
 * **Search** — `person:mom person:dad place:bahia year:2008..2012 -tag:blurry`
   (accent-insensitive: `joao` finds *João*).
-* **library.json** at the top of the library folder holds every file's date,
-  people, places, events, tags, rating and notes — readable without this app.
+* **People with birth dates** — `person:joao age:5` finds João at five;
+  `age:0..2` finds any baby photo.
+* **library.sqlite** at the top of the library folder holds every file's date,
+  people (with birth dates), places, events, tags, rating and notes — a plain
+  SQLite database, readable without this app.
 
 ## Download (Windows)
 
@@ -89,28 +92,28 @@ organizer-cli search "person:joao year:2010"
 The catalog lives in `%APPDATA%\com.driveorganizer.app` (`--data DIR` or
 `ORGANIZER_DATA` to change; the app honours `ORGANIZER_DATA` too).
 
-## library.json
+## library.sqlite
 
 Written at the top of each library folder after every scan, after compressing
-and when the app closes:
+and when the app closes (built in a temp file, then swapped in). It is a plain
+SQLite database — open it with [DB Browser for SQLite](https://sqlitebrowser.org),
+Python's `sqlite3`, DBeaver, etc.
 
-```json
-{
-  "format": "drive-organizer-library", "version": 1, "generated_at": "2026-12-21T10:00:00",
-  "labels": [ { "id": 7, "kind": "place", "name": "Salvador", "path": ["Brasil", "Bahia", "Salvador"], "lat": -12.97, "lon": -38.5, "files": 4 } ],
-  "files": [ {
-      "path": "Fotos/Viagem Bahia/IMG_1.jpg", "kind": "image", "size": 412345, "blake3": "dd17c8…",
-      "original_size": 1466950, "original_blake3": "13f0ba…",
-      "taken_at": "2011-01-01T10:00:00", "date_source": "exif",
-      "lat": -12.971, "lon": -38.501, "camera": "Canon PowerShot A520", "width": 3264, "height": 2448,
-      "rating": 0, "favorite": false, "notes": "…",
-      "people": ["Vovó Maria"], "places": ["Brasil/Bahia/Salvador"], "events": ["Viagem Bahia 2011"], "tags": ["praia"]
-  } ]
-}
+| Table / view | Contents |
+|---|---|
+| `files` | `path` (relative to this folder), `kind`, `size`, `blake3`, `original_size` / `original_blake3` (compressed files: the original kept on Drive), `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_source`, `lat`, `lon`, `camera`, `width`, `height`, `duration`, `rating`, `favorite`, `notes` |
+| `labels` | `kind` (person/place/event/tag), `name`, `full_name` (`Brasil/Bahia/Salvador`), `parent_id`, `birth_date`, `lat`, `lon`, `start_at`, `end_at`, `notes` |
+| `file_labels` | `file_id`, `label_id` |
+| `photos` (view) | `files` plus `people`, `places`, `events`, `tags` as text |
+| `people_in_photos` (view) | one row per person per file, with `age` |
+| `info` | format version, generation time |
+
+```sql
+-- every photo of Vovó when she was over 80
+SELECT path, taken_at, age FROM people_in_photos WHERE person = 'Vovó' AND age > 80;
+-- photos with both João and Maria
+SELECT path FROM photos WHERE people LIKE '%João%' AND people LIKE '%Maria%';
 ```
-
-`path` is relative to the folder containing `library.json`. `original_*` are
-present only for compressed files and describe the original kept on Drive.
 
 ## Search language
 
@@ -118,6 +121,7 @@ present only for compressed files and describe the original kept on Drive.
 |---|---|
 | `person:mom` `person:"Tia Ana"` | person (several terms = all of them in the photo) |
 | `person:mom\|dad` | either |
+| `person:joao age:5` `age:3..6` `age:>=80` | age of the person in the photo (needs a birth date: `1950`, `1950-03` or `1950-03-21`); without `person:` = anyone pictured |
 | `place:bahia` `event:"Natal 2008"` `tag:praia*` | labels; parents include children; `*` prefix; `person:*` any |
 | `-tag:blurry` | exclude |
 | `year:2008` `year:2005..2009` `date:2009-12-24..2010-01-02` `before:2000` `after:2015-06` `month:dez` | dates |
@@ -134,7 +138,7 @@ present only for compressed files and describe the original kept on Drive.
 
 ```
 crates/core/      the engine (no GUI): catalog, scanner, metadata, cleanup,
-                  labels, clustering, search language, compression, library.json, CLI
+                  labels, clustering, search language, compression, library.sqlite, CLI
 src-tauri/        Tauri shell: commands, background jobs, asset protocol
 ui/               the interface (plain HTML/CSS/JS, no build step)
 ```
