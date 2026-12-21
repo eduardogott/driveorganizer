@@ -139,7 +139,7 @@ be moved or copied anywhere (another disk, a NAS, a relative's computer).
 
 ```
 crates/core/      the engine (no GUI): catalog, scanner, metadata, cleanup,
-                  labels, clustering, search language, export, XMP, CLI
+                  labels, clustering, search language, export, library.json, CLI
 src-tauri/        Tauri shell: commands, background jobs, asset protocol
 ui/               the interface (plain HTML/CSS/JS, no build step)
 ```
