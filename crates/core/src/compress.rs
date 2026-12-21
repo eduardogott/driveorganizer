@@ -422,8 +422,10 @@ mod tests {
         let lib = dir.path().join("lib");
         std::fs::create_dir_all(lib.join("Fotos")).unwrap();
         // a high-quality "camera" JPEG and a PNG photo
-        let mut f = std::fs::File::create(lib.join("Fotos/cam.jpg")).unwrap();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 100).encode_image(&noisy(1200, 900)).unwrap();
+        {
+            let mut f = std::fs::File::create(lib.join("Fotos/cam.jpg")).unwrap();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut f, 100).encode_image(&noisy(1200, 900)).unwrap();
+        }
         noisy(800, 600).save(lib.join("Fotos/scan.png")).unwrap();
 
         let cat = Catalog::open_dir(&dir.path().join("data")).unwrap();
@@ -433,8 +435,18 @@ mod tests {
         let l = cat.ensure_label(crate::LabelKind::Person, "Vovó").unwrap();
         cat.assign_query("name:scan", l.id).unwrap();
 
+        let dump = |cat: &Catalog| -> String {
+            let mut st = cat.conn.prepare("SELECT rel_path, kind, size, status, error, compressed_at FROM files").unwrap();
+            let rows: Vec<String> = st
+                .query_map([], |r| Ok(format!("{:?}", (r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(5)?))))
+                .unwrap()
+                .map(|x| x.unwrap())
+                .collect();
+            rows.join("\n")
+        };
+        assert_eq!(cat.search_ids("type:media is:uncompressed").unwrap().len(), 2, "catalog:\n{}", dump(&cat));
         let r = cat.compress(&CompressOptions::default(), &CancelFlag::new(), &none).unwrap();
-        assert_eq!(r.replaced, 2, "{r:?}");
+        assert_eq!(r.replaced, 2, "{r:?}\ncatalog:\n{}", dump(&cat));
         assert!(r.bytes_after < r.bytes_before);
         assert!(lib.join("Fotos/scan.jpg").exists() && !lib.join("Fotos/scan.png").exists());
         assert!(lib.join(ORIGINALS_DIR).join("Fotos/scan.png").exists());

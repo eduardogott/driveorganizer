@@ -125,7 +125,9 @@ pub fn scan_root(cat: &Catalog, root_id: i64, opts: &ScanOptions, cancel: &Cance
             report.sidecars += 1;
             continue;
         }
-        let Ok(md) = entry.metadata() else {
+        // Ask the file system directly: on Windows the directory listing's
+        // size/time can be stale for files written moments ago.
+        let Ok(md) = std::fs::metadata(&abs) else {
             report.errors += 1;
             continue;
         };
