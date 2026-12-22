@@ -14,6 +14,7 @@ pub mod fold;
 pub mod kind;
 pub mod labels;
 pub mod library;
+pub mod map;
 pub mod meta;
 pub mod model;
 pub mod phash;

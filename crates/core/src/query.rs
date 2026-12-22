@@ -10,6 +10,7 @@
 //! has:gps has:people no:place       presence / absence of things
 //! is:fav is:dup is:untagged is:trashed rating:>=4 size:>20mb
 //! near:-12.97,-38.50,10             within 10 km of a coordinate
+//! bbox:south,west,north,east        inside a map rectangle; is:pinned = location set by hand
 //! path:"Fotos antigas" sort:-size   folder text, ordering
 //! praia natal                       free text: path, notes, label names, camera
 //! ```
@@ -481,6 +482,7 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                         "photo" | "image" => ors.push("f.kind IN ('image','raw')".into()),
                         "video" => ors.push("f.kind='video'".into()),
                         "compressed" => ors.push("f.compressed_at IS NOT NULL".into()),
+                        "pinned" | "located" => ors.push("(f.gps_src='manual' AND f.lat IS NOT NULL)".into()),
                         "uncompressed" => ors.push("(f.compressed_at IS NULL AND f.size>0 AND f.kind IN ('image','raw','video'))".into()),
                         "small" | "tiny" => ors.push("(f.width IS NOT NULL AND MAX(f.width,f.height)<400)".into()),
                         other => bail!("unknown is:{other}"),
@@ -534,6 +536,21 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                 let dlon = km / (111.0 * nums[0].to_radians().cos().abs().max(0.01));
                 params.extend([nums[0] - dlat, nums[0] + dlat, nums[1] - dlon, nums[1] + dlon].map(Value::Real));
                 ors.push("(f.lat BETWEEN ? AND ? AND f.lon BETWEEN ? AND ?)".into());
+            }
+            Some("bbox" | "box" | "area") => {
+                let n: Vec<f64> = t.values.join("").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if n.len() != 4 || n[0] > n[2] {
+                    bail!("bbox:south,west,north,east e.g. bbox:-13.1,-38.6,-12.8,-38.3");
+                }
+                params.extend([n[0], n[2]].map(Value::Real));
+                if n[1] <= n[3] {
+                    params.extend([n[1], n[3]].map(Value::Real));
+                    ors.push("(f.lat BETWEEN ? AND ? AND f.lon BETWEEN ? AND ?)".into());
+                } else {
+                    // crosses the 180° meridian
+                    params.extend([n[1], n[3]].map(Value::Real));
+                    ors.push("(f.lat BETWEEN ? AND ? AND (f.lon>=? OR f.lon<=?))".into());
+                }
             }
             Some("id") => {
                 for v in &t.values {
@@ -643,6 +660,9 @@ mod tests {
         assert!(c.where_sql.contains("age_at"));
         assert_eq!(c.params.len(), 1 + 1 + 1 + 2); // label kind, name, age name, lo, hi
         assert!(compile("age:>=80").is_ok());
+        let (c, _) = compile("bbox:-13.1,-38.6,-12.8,-38.3 is:pinned").unwrap();
+        assert_eq!(c.params.len(), 4);
+        assert!(compile("bbox:1,2,3").is_err());
         assert!(compile("age:old").is_err());
         let (_, st) = compile("is:trashed").unwrap();
         assert_eq!(st, Status::Trashed);

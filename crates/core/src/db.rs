@@ -5,7 +5,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS files (
     orig_hash   TEXT,
     orig_size   INTEGER,
     compressed_at INTEGER,
+    gps_src     TEXT,        -- 'manual' once the location was set (or removed) by hand
     error       TEXT,
     scanned_at  INTEGER NOT NULL,
     seen_scan   INTEGER NOT NULL DEFAULT 0,
@@ -196,6 +197,10 @@ impl Catalog {
                 // v3: people's birth dates (for age search)
                 conn.execute_batch("ALTER TABLE labels ADD COLUMN birth_date TEXT;")?;
             }
+            if version < 4 {
+                // v4: locations set by hand on the map
+                conn.execute_batch("ALTER TABLE files ADD COLUMN gps_src TEXT;")?;
+            }
         }
         if version < SCHEMA_VERSION {
             conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION}"))?;
@@ -321,7 +326,7 @@ impl Catalog {
 
     pub fn file(&self, id: i64) -> Result<FileDetail> {
         let sql = format!(
-            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error
+            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error, f.gps_src
              FROM files f JOIN roots r ON r.id=f.root_id WHERE f.id=?1",
             Self::SUMMARY_COLS
         );
@@ -341,6 +346,7 @@ impl Catalog {
                 orig_size: r.get(25)?,
                 compressed_at: r.get(26)?,
                 error: r.get(27)?,
+                gps_src: r.get(28)?,
                 labels: vec![],
                 duplicates: vec![],
             })

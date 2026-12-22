@@ -4,12 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Drive Organizer</title>
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="vendor/leaflet/MarkerCluster.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <aside id="nav">
     <div class="brand"><img src="icon.png" alt="" /><span>Drive Organizer</span></div>
     <button data-view="library" class="active"><i>▦</i>Library</button>
+    <button data-view="map"><i>◎</i>Map</button>
     <button data-view="import"><i>⇪</i>Import &amp; scan</button>
     <button data-view="cleanup"><i>✂</i>Clean up</button>
     <button data-view="organize"><i>⌘</i>Organize</button>
@@ -32,6 +35,7 @@
           <option value="type:media datesrc:mtime">Unknown date (file time)</option>
           <option value="is:uncompressed">Not compressed yet</option>
           <option value="has:gps -has:place">GPS but no place</option>
+          <option value="type:media -has:gps">No location yet</option>
           <option value="is:fav">Favourites</option>
           <option value="type:video">Videos</option>
           <option value="is:dup">Duplicates</option>
@@ -51,6 +55,29 @@
         <div id="grid" class="grid" tabindex="0"></div>
         <aside id="detail" class="detail"></aside>
       </div>
+    </section>
+
+    <!-- ================= MAP ================= -->
+    <section id="view-map" class="view">
+      <div class="searchbar">
+        <input id="map-q" type="search" placeholder="Search on the map…  e.g. person:mom year:2008   (empty = everything with a location)" autocomplete="off" spellcheck="false" />
+        <button id="map-from-lib" class="ghost" title="Show the Library's current search on the map">Use Library search</button>
+        <select id="map-layer" title="Background">
+          <option value="dark">Map (dark)</option>
+          <option value="light">Map</option>
+          <option value="sat">Satellite</option>
+        </select>
+      </div>
+      <div id="map-error" class="error hidden"></div>
+      <div class="resultbar">
+        <span id="map-count" class="muted"></span>
+        <span class="spacer"></span>
+        <label class="small muted"><input type="checkbox" id="map-places" checked /> Places</label>
+        <input id="map-find" type="search" placeholder="Go to… (a place or town)" list="dl-place" style="width:220px" />
+        <button id="map-show" class="small" title="Open the photos in the visible part of the map in the Library">Show visible in Library</button>
+      </div>
+      <div id="map-pick" class="pickbar hidden"></div>
+      <div id="map"></div>
     </section>
 
     <!-- ================= IMPORT ================= -->
@@ -197,6 +224,8 @@
       <tr><td><code>type:photo|video|raw|design</code> <code>ext:mov</code> <code>camera:canon</code></td><td>file properties</td></tr>
       <tr><td><code>has:gps|date|people|place|event|tag|notes</code> <code>no:people</code></td><td>presence / absence</td></tr>
       <tr><td><code>is:fav is:dup is:untagged is:portrait is:trashed</code></td><td>states</td></tr>
+      <tr><td><code>near:-12.97,-38.50,5</code> <code>bbox:s,w,n,e</code></td><td>within 5 km of a point / inside a map rectangle (the Map's “Show visible in Library” writes this for you)</td></tr>
+      <tr><td><code>is:pinned</code> <code>-has:gps</code></td><td>location set by you on the map / no location yet</td></tr>
       <tr><td><code>rating:>=4</code> <code>size:>20mb</code> <code>width:>3000</code></td><td>comparisons</td></tr>
       <tr><td><code>near:-12.97,-38.50,5</code></td><td>within 5 km of a point</td></tr>
       <tr><td><code>path:"Fotos antigas"</code> <code>name:IMG_*</code> <code>datesrc:mtime</code></td><td>folder / file name / where the date came from</td></tr>
@@ -208,6 +237,8 @@
     <form method="dialog"><button>Close</button></form>
   </dialog>
 
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/leaflet/leaflet.markercluster.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

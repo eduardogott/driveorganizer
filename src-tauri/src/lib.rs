@@ -430,6 +430,17 @@ fn write_library(state: State<AppState>) -> Res<usize> {
 }
 
 #[tauri::command]
+fn map_points(state: State<AppState>, query: String) -> Res<organizer_core::map::MapData> {
+    with_cat!(state, |c| c.map_points(&query))
+}
+
+/// `lat`/`lon` both null removes the location.
+#[tauri::command]
+fn set_location(state: State<AppState>, ids: Vec<i64>, lat: Option<f64>, lon: Option<f64>) -> Res<usize> {
+    with_cat!(state, |c| c.set_location(&ids, lat.zip(lon)))
+}
+
+#[tauri::command]
 fn shift_dates(state: State<AppState>, ids: Vec<i64>, seconds: i64) -> Res<usize> {
     with_cat!(state, |c| c.shift_dates(&ids, seconds))
 }
@@ -525,7 +536,9 @@ pub fn run() {
             delete_originals,
             write_library,
             reveal,
-            open_path
+            open_path,
+            map_points,
+            set_location
         ])
         .run(tauri::generate_context!())
         .expect("error while running Drive Organizer");

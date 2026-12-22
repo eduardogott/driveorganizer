@@ -47,6 +47,8 @@ pub struct FileDetail {
     pub orig_size: Option<i64>,
     pub compressed_at: Option<i64>,
     pub error: Option<String>,
+    /// "manual" when the location was set on the map.
+    pub gps_src: Option<String>,
     pub labels: Vec<Label>,
     /// Other files with exactly the same bytes.
     pub duplicates: Vec<FileSummary>,

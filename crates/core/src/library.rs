@@ -42,6 +42,7 @@ CREATE TABLE lib.files (
     taken_at      TEXT,                 -- 'YYYY-MM-DD HH:MM:SS', local camera time
     date_source   TEXT,                 -- exif | sidecar | video | filename | manual | mtime
     lat REAL, lon REAL,
+    location_source TEXT,               -- camera | manual (set on the map)
     camera        TEXT,
     width INTEGER, height INTEGER,
     duration      REAL,
@@ -161,11 +162,12 @@ impl Catalog {
         let n = tx.execute(
             &format!(
                 "INSERT INTO lib.files(id, path, kind, size, blake3, original_size, original_blake3, taken_at, date_source,
-                                       lat, lon, camera, width, height, duration, rating, favorite, notes)
+                                       lat, lon, location_source, camera, width, height, duration, rating, favorite, notes)
                  SELECT f.id, f.rel_path, f.kind, f.size, f.hash,
                         CASE WHEN f.orig_size IS NOT NULL AND f.orig_size <> f.size THEN f.orig_size END,
                         CASE WHEN f.orig_size IS NOT NULL AND f.orig_size <> f.size THEN f.orig_hash END,
-                        {}, f.taken_src, f.lat, f.lon, f.camera, f.width, f.height, f.duration, f.rating, f.favorite, f.notes
+                        {}, f.taken_src, f.lat, f.lon,
+                        CASE WHEN f.lat IS NULL THEN NULL WHEN f.gps_src='manual' THEN 'manual' ELSE 'camera' END, f.camera, f.width, f.height, f.duration, f.rating, f.favorite, f.notes
                  FROM files f WHERE {media}",
                 iso("f.taken_at")
             ),

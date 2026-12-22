@@ -22,6 +22,11 @@ keeps the untouched originals.
   in bulk.
 * **Search** — `person:mom person:dad place:bahia year:2008..2012 -tag:blurry`
   (accent-insensitive: `joao` finds *João*).
+* **Map** — every photo with a location, grouped and shown by its best
+  photo; your places as pins; "Show visible in Library". Photos without GPS
+  get a location by selecting them and clicking the map (or one of your
+  places, which also labels them). Map tiles come from OpenStreetMap / Esri
+  and need an internet connection; nothing about your photos is sent.
 * **People with birth dates** — `person:joao age:5` finds João at five;
   `age:0..2` finds any baby photo.
 * **library.sqlite** at the top of the library folder holds every file's date,
@@ -101,7 +106,7 @@ Python's `sqlite3`, DBeaver, etc.
 
 | Table / view | Contents |
 |---|---|
-| `files` | `path` (relative to this folder), `kind`, `size`, `blake3`, `original_size` / `original_blake3` (compressed files: the original kept on Drive), `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_source`, `lat`, `lon`, `camera`, `width`, `height`, `duration`, `rating`, `favorite`, `notes` |
+| `files` | `path` (relative to this folder), `kind`, `size`, `blake3`, `original_size` / `original_blake3` (compressed files: the original kept on Drive), `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_source`, `lat`, `lon`, `location_source` (camera/manual), `camera`, `width`, `height`, `duration`, `rating`, `favorite`, `notes` |
 | `labels` | `kind` (person/place/event/tag), `name`, `full_name` (`Brasil/Bahia/Salvador`), `parent_id`, `birth_date`, `lat`, `lon`, `start_at`, `end_at`, `notes` |
 | `file_labels` | `file_id`, `label_id` |
 | `photos` (view) | `files` plus `people`, `places`, `events`, `tags` as text |
@@ -129,6 +134,7 @@ SELECT path FROM photos WHERE people LIKE '%João%' AND people LIKE '%Maria%';
 | `has:gps\|date\|people\|place\|event\|tag\|notes` `no:people` | presence / absence |
 | `is:fav` `is:dup` `is:untagged` `is:portrait` `is:trashed` `is:uncompressed` | states |
 | `rating:>=4` `size:>20mb` `width:>3000` | comparisons |
+| `bbox:south,west,north,east` `is:pinned` `-has:gps` | inside a map rectangle / location set by you / no location |
 | `near:-12.97,-38.50,5` | within 5 km |
 | `path:"Fotos antigas"` `name:IMG_*` `datesrc:mtime` | folder, file name, date source |
 | `sort:date` `sort:-size` `sort:random` | order (default newest first) |

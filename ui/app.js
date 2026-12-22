@@ -280,7 +280,9 @@ async function renderDetail() {
       <dt>Date</dt><dd>${fmtDate(d.taken_at)} <span class="muted small">${esc(dateSrc)}</span> <button class="ghost small" id="d-setdate">edit</button></dd>
       <dt>Size</dt><dd>${bytes(d.size)}${d.width ? ` · ${d.width}×${d.height}` : ""}${d.duration ? ` · ${dur(d.duration)}` : ""}</dd>
       ${d.camera ? `<dt>Camera</dt><dd>${esc(d.camera)}</dd>` : ""}
-      ${d.lat != null ? `<dt>GPS</dt><dd><a href="#" id="d-near">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</a></dd>` : ""}
+      <dt>Location</dt><dd>${d.lat != null
+        ? `<a href="#" id="d-map" title="Show on the map">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</a> <span class="muted small">${d.gps_src === "manual" ? "set by you" : "camera"}</span><br><button class="ghost small" id="d-pick">Move</button> <button class="ghost small" id="d-near">Nearby</button> <button class="ghost small" id="d-unloc">Remove</button>`
+        : `<span class="muted">none</span> <button class="ghost small" id="d-pick">Set on map</button>`}</dd>
       <dt>Path</dt><dd><a href="#" id="d-path" title="Show this folder">${esc(d.rel_path)}</a><br><button class="ghost small" id="d-open" title="Open with the default app">Open</button> <button class="ghost small" id="d-reveal" title="Show in file manager">Show in folder</button></dd>
       ${d.compressed_at && d.orig_size !== d.size ? `<dt>Compressed</dt><dd>${bytes(d.orig_size)} → ${bytes(d.size)}</dd>` : ""}
       ${d.error ? `<dt>Error</dt><dd style="color:var(--danger)">${esc(d.error)}</dd>` : ""}
@@ -305,6 +307,9 @@ async function renderDetail() {
   $(".preview", el).addEventListener("click", () => openViewer(indexOfId(d.id)));
   $("#d-path").addEventListener("click", (e) => { e.preventDefault(); const dir = d.rel_path.split("/").slice(0, -1).join("/"); setQuery(`path:"${dir}/"`); });
   $("#d-near")?.addEventListener("click", (e) => { e.preventDefault(); setQuery(`near:${d.lat.toFixed(4)},${d.lon.toFixed(4)},1`); });
+  $("#d-map")?.addEventListener("click", (e) => { e.preventDefault(); showOnMap(d.lat, d.lon); });
+  $("#d-pick").addEventListener("click", () => startPick([d.id]));
+  $("#d-unloc")?.addEventListener("click", () => removeLocation([d.id]));
   $("#d-setdate").addEventListener("click", async () => {
     const v = window.prompt("Date taken (YYYY-MM-DD or YYYY-MM-DD HH:MM)", d.taken_at ? fmtDate(d.taken_at) : "");
     if (!v) return;
@@ -376,6 +381,9 @@ async function renderBulk(el, ids) {
       <button class="small" id="b-fav">★ Favourite</button><button class="small" id="b-unfav">☆ Unfavourite</button>
       <select id="b-rate"><option value="">Rating…</option>${[0, 1, 2, 3, 4, 5].map((n) => `<option>${n}</option>`).join("")}</select>
     </div>
+    <div class="section"><h4>Location</h4><div class="row" style="margin:0">
+      <button class="small" id="b-pick">Set on map</button><button class="small ghost" id="b-unloc">Remove location</button></div>
+      <p class="small muted">Click where they were taken, or on one of your places to also label them.</p></div>
     <div class="section"><h4>Fix dates</h4><div class="row" style="margin:0">
       <input id="b-shift" placeholder="+1y  -3h  +2d  +1y2d3h" style="width:150px"><button class="small" id="b-shift-go">Shift dates</button></div>
       <p class="small muted">For a camera whose clock was wrong. y = years, d = days, h = hours, m = minutes.</p></div>
@@ -385,6 +393,8 @@ async function renderBulk(el, ids) {
   $("#b-unfav").addEventListener("click", async () => { await call("update_files", { ids, update: { favorite: false } }); ids.forEach((id) => { const f = lib.items.find((x) => x.id === id); if (f) f.favorite = false; }); refreshTiles(ids); });
   $("#b-rate").addEventListener("change", async (e) => { if (e.target.value === "") return; await call("update_files", { ids, update: { rating: +e.target.value } }); toast(`Rated ${ids.length} files`); });
   $("#b-trash").addEventListener("click", () => trashIds(ids));
+  $("#b-pick").addEventListener("click", () => startPick(ids));
+  $("#b-unloc").addEventListener("click", () => removeLocation(ids));
   $("#b-shift-go").addEventListener("click", async () => {
     const secs = parseShift($("#b-shift").value);
     if (!secs) return toast("Write something like +1y, -3h, +2d or +1y2d3h", true);
@@ -791,6 +801,203 @@ The compressed versions stay in your library and the originals stay on Google Dr
   const r = await call("delete_originals"); toast(`Deleted ${num(r.files)} originals, freed ${bytes(r.bytes)}`); updateOriginals();
 });
 $("#lib-write").addEventListener("click", async () => { const n = await call("write_library"); toast(`library.sqlite updated (${num(n)} files)`); });
+
+// =====================================================================
+// MAP
+// =====================================================================
+// Photos with a location, clustered; each cluster shows its best photo.
+// Also: place labels that have coordinates, and "pick mode" to set the
+// location of selected photos by clicking the map.
+const mapState = { map: null, layers: {}, base: null, cluster: null, places: null, query: "", loaded: null, pick: null, temp: null };
+const TILE_LAYERS = {
+  light: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }],
+  dark: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }],
+  sat: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" }],
+};
+const bgThumb = (t) => (t ? `background-image:url('${src(t).replace(/'/g, "%27")}')` : "");
+
+function mapInit() {
+  if (mapState.map) return;
+  const saved = JSON.parse(localStorage.getItem("map-view") || "null");
+  const m = (mapState.map = L.map("map", { worldCopyJump: true, zoomControl: true, preferCanvas: false }));
+  if (saved) m.setView(saved.c, saved.z); else m.setView([-14, -51], 4);
+  m.on("moveend", () => localStorage.setItem("map-view", JSON.stringify({ c: m.getCenter(), z: m.getZoom() })));
+  m.on("click", (e) => { if (mapState.pick) pickAt(e.latlng); });
+  setBaseLayer(localStorage.getItem("map-layer") || "dark");
+  $("#map-layer").value = localStorage.getItem("map-layer") || "dark";
+  let tileErrors = 0;
+  m.on("tileerror", () => { if (++tileErrors === 8) toast("Map tiles can't be loaded — is the computer offline? Photos are still shown.", true); });
+}
+function setBaseLayer(name) {
+  const m = mapState.map;
+  if (mapState.base) m.removeLayer(mapState.base);
+  const [url, opts] = TILE_LAYERS[name] || TILE_LAYERS.dark;
+  mapState.base = L.tileLayer(url, opts).addTo(m);
+  $("#map").classList.toggle("dark", name === "dark");
+  localStorage.setItem("map-layer", name);
+}
+$("#map-layer").addEventListener("change", (e) => setBaseLayer(e.target.value));
+
+function photoIcon(p) {
+  return L.divIcon({ className: "", iconSize: [52, 52], iconAnchor: [26, 26], html: `<div class="ph-pin${p.m ? " manual" : ""}" style="${bgThumb(p.t)}"></div>` });
+}
+function clusterIcon(c) {
+  const kids = c.getAllChildMarkers();
+  let best = kids[0].p;
+  for (const k of kids) if (k.p.s > best.s || (k.p.s === best.s && !best.t && k.p.t)) best = k.p;
+  return L.divIcon({ className: "", iconSize: [62, 62], iconAnchor: [31, 31], html: `<div class="ph-pin cluster" style="${bgThumb(best.t)}"><b>${num(kids.length)}</b></div>` });
+}
+
+async function loadMap() {
+  mapInit();
+  const q = $("#map-q").value.trim();
+  const effective = effectiveQuery(q);
+  let r;
+  try { r = await invoke("map_points", { query: effective }); $("#map-error").classList.add("hidden"); }
+  catch (e) { $("#map-error").textContent = String(e); $("#map-error").classList.remove("hidden"); return; }
+  mapState.query = q; mapState.loaded = r;
+  if (mapState.cluster) mapState.map.removeLayer(mapState.cluster);
+  const cl = (mapState.cluster = L.markerClusterGroup({ iconCreateFunction: clusterIcon, maxClusterRadius: 70, showCoverageOnHover: false, chunkedLoading: true, spiderfyDistanceMultiplier: 2.2 }));
+  cl.addLayers(r.points.map((p) => { const mk = L.marker([p.lat, p.lon], { icon: photoIcon(p) }); mk.p = p; return mk; }));
+  cl.on("click", (e) => { if (!mapState.pick) photoPopup(e.layer); });
+  cl.on("clustercontextmenu", (e) => { const b = e.layer.getBounds(); openBoundsInLibrary(b.pad(0.01)); });
+  mapState.map.addLayer(cl);
+  $("#map-count").textContent =
+    `${num(r.points.length)} with a location${r.without_location ? ` · ${num(r.without_location)} without` : ""} · right-click a group to open it in the Library`;
+  renderPlaces();
+  return r;
+}
+
+function photoPopup(mk) {
+  const p = mk.p;
+  const html = `<div class="map-pop">${p.t ? `<img src="${src(p.t)}" alt="" data-open>` : ""}
+    <div class="small">${fmtDate(p.d)}${p.m ? ` · <span class="muted">location set by you</span>` : ""}</div>
+    <div class="row"><button class="small" data-open>Open in Library</button><button class="small ghost" data-near>Photos nearby</button></div></div>`;
+  const pop = L.popup({ offset: [0, -20], maxWidth: 260 }).setLatLng(mk.getLatLng()).setContent(html).openOn(mapState.map);
+  const el = pop.getElement();
+  $$("[data-open]", el).forEach((b) => b.addEventListener("click", () => openInLibrary(`id:${p.id} is:all`, p.id)));
+  $("[data-near]", el).addEventListener("click", () => openInLibrary(`${mapState.query} near:${p.lat.toFixed(5)},${p.lon.toFixed(5)},0.5`.trim()));
+}
+
+async function openInLibrary(query, selectId) {
+  show("library");
+  $("#q").value = query; lib.query = query;
+  await runSearch();
+  if (selectId != null) { lib.sel = new Set([selectId]); lib.cursor = indexOfId(selectId); updateSelectionUI(); }
+}
+function openBoundsInLibrary(b) {
+  const f = (x) => x.toFixed(5);
+  let w = b.getWest(), e = b.getEast();
+  if (e - w >= 360) { w = -180; e = 180; }
+  const wrap = (x) => ((((x + 180) % 360) + 360) % 360) - 180;
+  if (e - w < 360) { w = wrap(w); e = wrap(e); }
+  const s = Math.max(-90, b.getSouth()), n = Math.min(90, b.getNorth());
+  openInLibrary(`${mapState.query} bbox:${f(s)},${f(w)},${f(n)},${f(e)}`.trim());
+}
+$("#map-show").addEventListener("click", () => openBoundsInLibrary(mapState.map.getBounds()));
+
+function renderPlaces() {
+  if (mapState.places) mapState.map.removeLayer(mapState.places);
+  mapState.places = null;
+  if (!$("#map-places").checked && !mapState.pick) return;
+  const g = (mapState.places = L.layerGroup());
+  for (const l of labelCache.filter((x) => x.kind === "place" && x.lat != null && x.lon != null)) {
+    const mk = L.marker([l.lat, l.lon], { icon: L.divIcon({ className: "", iconSize: null, iconAnchor: [7, 7], html: `<div class="place-pin">${esc(l.name)}</div>` }), zIndexOffset: 1000, title: `${l.name} — ${l.count} files` });
+    mk.on("click", (e) => {
+      L.DomEvent.stopPropagation(e);
+      if (mapState.pick) return pickAt(e.latlng, l);
+      openInLibrary(`place:"${l.name}"`);
+    });
+    g.addLayer(mk);
+  }
+  g.addTo(mapState.map);
+}
+$("#map-places").addEventListener("change", renderPlaces);
+
+$("#map-q").addEventListener("keydown", (e) => { if (e.key === "Enter") loadMap(); });
+$("#map-q").addEventListener("input", debounce(loadMap, 500));
+$("#map-from-lib").addEventListener("click", async () => { $("#map-q").value = lib.query; const r = await loadMap(); fitPoints(r); });
+function fitPoints(r) {
+  if (!r?.points.length) return;
+  const b = L.latLngBounds(r.points.map((p) => [p.lat, p.lon]));
+  mapState.map.fitBounds(b.pad(0.15), { maxZoom: 15 });
+}
+
+// Go to a place: your own place labels first, then OpenStreetMap's search.
+$("#map-find").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter") return;
+  const q = e.target.value.trim(); if (!q) return;
+  const fq = q.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const own = labelCache.find((l) => l.kind === "place" && l.lat != null && l.name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase() === fq);
+  if (own) { mapState.map.setView([own.lat, own.lon], 14); return; }
+  try {
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=en&q=${encodeURIComponent(q)}`);
+    const [hit] = await res.json();
+    if (!hit) return toast(`“${q}” not found`, true);
+    const [s, n, w, ea] = hit.boundingbox.map(Number);
+    mapState.map.fitBounds([[s, w], [n, ea]], { maxZoom: 16 });
+  } catch { toast("Place search needs an internet connection", true); }
+});
+
+// ---------- pick mode: set the location of photos by clicking ----------
+function startPick(ids) {
+  if (!ids.length) return;
+  mapState.pick = { ids };
+  show("map");
+  const thumbs = ids.slice(0, 8).map((id) => lib.items.find((f) => f.id === id)?.thumb).filter(Boolean);
+  $("#map-pick").innerHTML = `<span class="thumbs">${thumbs.map((t) => `<img src="${src(t)}" alt="">`).join("")}</span>
+    <span>Click on the map where ${ids.length === 1 ? "this photo was" : `these <b>${num(ids.length)}</b> photos were`} taken — or click one of your places to also label ${ids.length === 1 ? "it" : "them"} with that place.</span>
+    <span class="spacer"></span><button class="small ghost" data-cancel>Cancel (Esc)</button>`;
+  $("#map-pick").classList.remove("hidden");
+  $("#map").classList.add("picking");
+  mapState.map.closePopup();
+  setTimeout(() => mapState.map.invalidateSize(), 0);
+  $("[data-cancel]", $("#map-pick")).addEventListener("click", () => endPick(true));
+}
+function endPick(backToLibrary) {
+  if (mapState.temp) { mapState.map.removeLayer(mapState.temp); mapState.temp = null; }
+  mapState.pick = null;
+  $("#map-pick").classList.add("hidden");
+  $("#map").classList.remove("picking");
+  setTimeout(() => mapState.map?.invalidateSize(), 0);
+  mapState.loaded = null; // reload points next time the map is shown
+  if (backToLibrary) { show("library"); renderDetail(); }
+}
+function pickAt(latlng, place) {
+  const ids = mapState.pick.ids;
+  if (mapState.temp) mapState.map.removeLayer(mapState.temp);
+  const what = ids.length === 1 ? "this photo" : `${num(ids.length)} photos`;
+  const html = `<div><b>Put ${what} ${place ? `at ${esc(place.name)}` : "here"}?</b>
+    <div class="small muted">${latlng.lat.toFixed(5)}, ${latlng.lng.toFixed(5)}${place ? ` · also labelled “${esc(place.name)}”` : ""}</div>
+    <div class="row"><button class="small" data-yes>Yes</button><button class="small ghost" data-no>No</button></div></div>`;
+  mapState.temp = L.popup({ closeOnClick: false }).setLatLng(latlng).setContent(html).openOn(mapState.map);
+  const el = mapState.temp.getElement();
+  $("[data-no]", el).addEventListener("click", () => { mapState.map.closePopup(); mapState.temp = null; });
+  $("[data-yes]", el).addEventListener("click", async () => {
+    const lng = ((((latlng.lng + 180) % 360) + 360) % 360) - 180;
+    const n = await call("set_location", { ids, lat: latlng.lat, lon: lng });
+    if (place) await call("assign", { fileIds: ids, labelId: place.id });
+    toast(`Location set for ${num(n)} file${n === 1 ? "" : "s"}${place ? ` · labelled ${place.name}` : ""}`);
+    mapState.map.closePopup(); mapState.temp = null;
+    endPick(true);
+  });
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && mapState.pick) endPick(true); });
+
+async function removeLocation(ids) {
+  if (!(await confirmBox(`Remove the location of ${ids.length === 1 ? "this file" : `${num(ids.length)} files`}? It is not read back from the photo on the next scan.`))) return;
+  const n = await call("set_location", { ids, lat: null, lon: null }); toast(`Location removed from ${num(n)} files`); renderDetail();
+}
+function showOnMap(lat, lon) {
+  show("map");
+  mapState.map.setView([lat, lon], Math.max(mapState.map.getZoom(), 15));
+}
+
+views.map = async () => {
+  mapInit();
+  setTimeout(() => mapState.map.invalidateSize(), 0);
+  if (!mapState.loaded) await loadMap(); else renderPlaces();
+};
 
 // =====================================================================
 (async function init() {

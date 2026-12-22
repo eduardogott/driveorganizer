@@ -669,10 +669,18 @@ mod tests {
             .unwrap();
         assert_eq!((who.as_str(), age), ("Vovó", 70));
         drop(l);
+        // locations set by hand: on the map, kept by rescans, searchable
+        let scan_id = cat.search("person:vovo", 0, 1).unwrap().items[0].id;
+        assert_eq!(cat.set_location(&[scan_id], Some((-12.97, -38.5))).unwrap(), 1);
+        assert!(cat.set_location(&[scan_id], Some((95.0, 0.0))).is_err());
+        let m = cat.map_points("type:media").unwrap();
+        assert!(m.points.iter().any(|p| p.id == scan_id && p.m));
+        assert_eq!(cat.search("is:pinned bbox:-13.1,-38.6,-12.8,-38.3", 0, 10).unwrap().total, 1);
         // a rescan ignores library.sqlite
         let s = crate::scan::scan_root(&cat, root, &Default::default(), &CancelFlag::new(), &none)
             .unwrap();
         assert_eq!(s.new_or_changed, 0);
+        assert_eq!(cat.file(scan_id).unwrap().lat, Some(-12.97));
         // delete originals
         assert_eq!(cat.delete_originals().unwrap().files, 2);
         assert!(!lib.join(ORIGINALS_DIR).exists());
