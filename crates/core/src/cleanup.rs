@@ -31,6 +31,10 @@ pub struct DupGroup {
     /// Suggested file to keep.
     pub keep_id: i64,
     pub wasted: i64,
+    /// Similar photos only: copies that are probably worse than the one to keep
+    /// (file id, why). Only a suggestion — they are pre-marked, never removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub worse: Vec<(i64, String)>,
 }
 
 struct Cat {
@@ -43,14 +47,14 @@ struct Cat {
 
 const EXTRA_COPY: &str =
     "f.id IN (SELECT id FROM (SELECT g.id, ROW_NUMBER() OVER (PARTITION BY g.hash ORDER BY
-        (g.id IN (SELECT file_id FROM file_labels)) DESC, g.favorite DESC, g.rating DESC,
+        (g.id IN (SELECT file_id FROM file_labels)) DESC,
         (g.taken_src IN ('exif','sidecar','video')) DESC, length(g.rel_path), g.id) AS rn
      FROM files g WHERE g.status='active' AND g.hash IS NOT NULL AND g.size>0) WHERE rn>1)";
 
 const CATEGORIES: &[Cat] = &[
     Cat { key: "system", title: "System & junk files", description: "Thumbs.db, desktop.ini, .DS_Store, ._ AppleDouble files, temp files, shortcuts, executables.", where_sql: "f.kind='system'", bulk_safe: true },
     Cat { key: "empty", title: "Empty files", description: "Zero-byte files.", where_sql: "f.size=0", bulk_safe: true },
-    Cat { key: "exact_dupes", title: "Exact duplicate copies", description: "Byte-for-byte identical extra copies. One copy of each is always kept (labelled/favourite/better-dated/shortest path wins).", where_sql: EXTRA_COPY, bulk_safe: true },
+    Cat { key: "exact_dupes", title: "Exact duplicate copies", description: "Byte-for-byte identical extra copies. One copy of each is always kept (labelled/better-dated/shortest path wins).", where_sql: EXTRA_COPY, bulk_safe: true },
     Cat { key: "design", title: "Design & Photoshop work", description: "PSD, AI, EPS, CDR, SVG, fonts, brushes, patterns… old design projects.", where_sql: "f.kind='design'", bulk_safe: false },
     Cat { key: "tiny", title: "Tiny images", description: "Images smaller than 300 px — icons, web graphics, cached thumbnails.", where_sql: "f.kind='image' AND f.width IS NOT NULL AND MAX(f.width, f.height)<300", bulk_safe: false },
     Cat { key: "cache", title: "Cache / thumbnail folders", description: "Files inside folders called cache, thumbnails, .thumbnails, Temporary Internet Files…", where_sql: "(fold(f.rel_path) LIKE '%cache%/%' OR fold(f.rel_path) LIKE '%thumbnails/%' OR fold(f.rel_path) LIKE '%temporary internet files%' OR fold(f.rel_path) LIKE '%/.thumb%')", bulk_safe: false },
@@ -141,6 +145,7 @@ impl Catalog {
                 files,
                 keep_id,
                 wasted,
+                worse: vec![],
             });
         }
         Ok(out)
@@ -195,14 +200,80 @@ impl Catalog {
             if distinct.len() < 2 {
                 continue;
             }
-            let wasted = files.iter().skip(1).map(|f| f.size).sum();
+            let (keep_id, worse) = self.judge_similar(&list)?;
+            let wasted = files
+                .iter()
+                .filter(|f| f.id != keep_id)
+                .map(|f| f.size)
+                .sum();
             out.push(DupGroup {
-                keep_id: files[0].id,
+                keep_id,
                 files,
                 wasted,
+                worse,
             });
         }
         Ok(out.into_iter().skip(offset).take(limit).collect())
+    }
+
+    /// Pick the copy to keep among similar photos and say which others are
+    /// probably worse. The best copy has the original camera data (not a
+    /// WhatsApp/screenshot copy), then the most pixels, then labels.
+    fn judge_similar(&self, list: &str) -> Result<(i64, Vec<(i64, String)>)> {
+        struct C {
+            id: i64,
+            origin: String,
+            camera: bool,
+            px: i64,
+            size: i64,
+            labels: i64,
+        }
+        let mut st = self.conn.prepare(&format!(
+            "SELECT f.id, COALESCE(f.origin,'unknown'), f.make IS NOT NULL OR f.model IS NOT NULL OR f.camera IS NOT NULL,
+                    COALESCE(f.width*f.height,0), f.size, (SELECT COUNT(*) FROM file_labels WHERE file_id=f.id)
+             FROM files f WHERE f.id IN ({list})"
+        ))?;
+        let mut c: Vec<C> = st
+            .query_map([], |r| {
+                Ok(C {
+                    id: r.get(0)?,
+                    origin: r.get(1)?,
+                    camera: r.get(2)?,
+                    px: r.get(3)?,
+                    size: r.get(4)?,
+                    labels: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        let copy_like = |o: &str| matches!(o, "whatsapp" | "screenshot" | "download");
+        c.sort_by_key(|x| {
+            (
+                copy_like(&x.origin),
+                !x.camera,
+                std::cmp::Reverse(x.px),
+                std::cmp::Reverse(x.labels),
+                std::cmp::Reverse(x.size),
+            )
+        });
+        let best = &c[0];
+        let mut worse = vec![];
+        for x in &c[1..] {
+            let mut why = vec![];
+            if copy_like(&x.origin) && !copy_like(&best.origin) {
+                why.push(format!("{} copy", x.origin));
+            }
+            if !x.camera && best.camera {
+                why.push("no camera data".to_string());
+            }
+            if x.px > 0 && best.px > 0 && x.px * 10 < best.px * 7 {
+                why.push(format!("{}% of the pixels", x.px * 100 / best.px));
+            }
+            // a smaller copy without anything else wrong is only "worse" if also lower resolution
+            if !why.is_empty() && (x.px < best.px || copy_like(&x.origin)) {
+                worse.push((x.id, why.join(", ")));
+            }
+        }
+        Ok((best.id, worse))
     }
 
     /// Move files into the root's trash folder (reversible).
@@ -238,6 +309,9 @@ impl Catalog {
                 Err(e) => rep.errors.push(format!("{rel}: {e}")),
             }
         }
+        if rep.moved > 0 {
+            self.log("trash", None, &rep)?;
+        }
         Ok(rep)
     }
 
@@ -272,6 +346,9 @@ impl Catalog {
                 }
                 Err(e) => rep.errors.push(format!("{rel}: {e}")),
             }
+        }
+        if rep.moved > 0 {
+            self.log("restore", None, &rep)?;
         }
         Ok(rep)
     }
@@ -313,6 +390,9 @@ impl Catalog {
             if t.exists() {
                 remove_empty_dirs(&t);
             }
+        }
+        if rep.moved > 0 {
+            self.log("empty-trash", None, &rep)?;
         }
         Ok(rep)
     }

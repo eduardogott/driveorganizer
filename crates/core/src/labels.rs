@@ -67,7 +67,7 @@ pub struct LabelPatch {
 
 const LABEL_COLS: &str = "l.id, l.kind, l.name, l.parent_id, l.lat, l.lon, l.start_at, l.end_at, l.notes, l.birth_date,
     (SELECT COUNT(*) FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE fl.label_id=l.id AND f.status='active'),
-    (SELECT f.thumb FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE fl.label_id=l.id AND f.thumb IS NOT NULL AND f.status='active' ORDER BY f.favorite DESC, f.rating DESC LIMIT 1)";
+    (SELECT f.thumb FROM file_labels fl JOIN files f ON f.id=fl.file_id WHERE fl.label_id=l.id AND f.thumb IS NOT NULL AND f.status='active' ORDER BY f.taken_at LIMIT 1)";
 
 impl Catalog {
     fn label_from_row(&self, r: &rusqlite::Row) -> rusqlite::Result<Label> {
@@ -75,7 +75,7 @@ impl Catalog {
         let cover: Option<String> = r.get(11)?;
         Ok(Label {
             id: r.get(0)?,
-            kind: LabelKind::parse(&kind).unwrap_or(LabelKind::Tag),
+            kind: LabelKind::parse(&kind).unwrap_or(LabelKind::Event),
             name: r.get(2)?,
             parent_id: r.get(3)?,
             lat: r.get(4)?,
@@ -223,6 +223,18 @@ impl Catalog {
         Ok(())
     }
 
+    /// Labels of a kind used most recently by hand — for quick picks in Review.
+    pub fn recent_labels(&self, kind: LabelKind, limit: i64) -> Result<Vec<Label>> {
+        let sql = format!(
+            "SELECT {LABEL_COLS} FROM labels l WHERE l.kind=?1 AND l.id IN (
+               SELECT fl.label_id FROM file_labels fl JOIN files f ON f.id=fl.file_id
+               WHERE f.edited_at IS NOT NULL GROUP BY fl.label_id ORDER BY MAX(f.edited_at) DESC, COUNT(*) DESC LIMIT ?2)"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![kind.as_str(), limit], |r| self.label_from_row(r))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn assign(&self, file_ids: &[i64], label_id: i64, source: &str) -> Result<usize> {
         let tx = self.conn.unchecked_transaction()?;
         let mut n = 0;
@@ -235,6 +247,9 @@ impl Catalog {
             }
         }
         tx.commit()?;
+        if n > 0 {
+            self.touch(file_ids)?;
+        }
         Ok(n)
     }
 
@@ -248,6 +263,9 @@ impl Catalog {
             }
         }
         tx.commit()?;
+        if n > 0 {
+            self.touch(file_ids)?;
+        }
         Ok(n)
     }
 

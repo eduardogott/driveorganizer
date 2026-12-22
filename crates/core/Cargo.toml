@@ -26,6 +26,7 @@ regex = "1.13.2"
 rusqlite = { version = "0.44.0", features = ["bundled", "functions"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.10"
 walkdir = "3.1.1"
 
 [dev-dependencies]

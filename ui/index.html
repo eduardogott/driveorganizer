@@ -12,6 +12,7 @@
   <aside id="nav">
     <div class="brand"><img src="icon.png" alt="" /><span>Drive Organizer</span></div>
     <button data-view="library" class="active"><i>▦</i>Library</button>
+    <button data-view="review"><i>✎</i>Review</button>
     <button data-view="map"><i>◎</i>Map</button>
     <button data-view="import"><i>⇪</i>Import &amp; scan</button>
     <button data-view="cleanup"><i>✂</i>Clean up</button>
@@ -25,7 +26,7 @@
     <!-- ================= LIBRARY ================= -->
     <section id="view-library" class="view active">
       <div class="searchbar">
-        <input id="q" type="search" placeholder='Search…  e.g. person:mom place:bahia year:2008..2010 -tag:blurry   (press ? for help)' autocomplete="off" spellcheck="false" />
+        <input id="q" type="search" placeholder='Search…  e.g. person:mom place:bahia year:2008..2010 -event:natal*   (press ? for help)' autocomplete="off" spellcheck="false" />
         <button id="q-help-btn" class="ghost" title="Search help">?</button>
         <select id="q-preset" title="Quick filters">
           <option value="">Quick filters…</option>
@@ -36,7 +37,10 @@
           <option value="is:uncompressed">Not compressed yet</option>
           <option value="has:gps -has:place">GPS but no place</option>
           <option value="type:media -has:gps">No location yet</option>
-          <option value="is:fav">Favourites</option>
+          <option value="type:media is:unreviewed">Not reviewed yet</option>
+          <option value="type:media origin:whatsapp">WhatsApp copies</option>
+          <option value="type:media origin:scanner">Scanned prints</option>
+          <option value="type:media is:approx">Approximate dates</option>
           <option value="type:video">Videos</option>
           <option value="is:dup">Duplicates</option>
           <option value="is:trashed">Trash</option>
@@ -55,6 +59,24 @@
         <div id="grid" class="grid" tabindex="0"></div>
         <aside id="detail" class="detail"></aside>
       </div>
+    </section>
+
+    <!-- ================= REVIEW ================= -->
+    <section id="view-review" class="view">
+      <div class="searchbar">
+        <input id="rv-q" type="search" placeholder="Which photos to review (search)…" autocomplete="off" spellcheck="false" />
+        <select id="rv-preset" title="Queues">
+          <option value="type:media is:unreviewed sort:path">Not reviewed yet (by folder)</option>
+          <option value="type:media is:unreviewed sort:date">Not reviewed yet (by date)</option>
+          <option value="type:media is:unreviewed -has:people sort:path">Not reviewed, no people</option>
+          <option value="type:media datesrc:mtime sort:path">Unknown date</option>
+          <option value="type:media origin:scanner sort:path">Scanned prints</option>
+          <option value="type:media is:reviewed sort:-added">Already reviewed</option>
+        </select>
+        <button id="rv-from-lib" class="ghost" title="Review the Library's current search">Use Library search</button>
+      </div>
+      <div id="rv-error" class="error hidden"></div>
+      <div id="rv-body" class="review"></div>
     </section>
 
     <!-- ================= MAP ================= -->
@@ -118,9 +140,9 @@
         <button data-tab="trash">Trash</button>
       </div>
       <div id="cleanup-junk" class="tab active"><div id="junk-cards" class="cards"></div><div id="junk-review"></div></div>
-      <div id="cleanup-dupes" class="tab"><div class="row"><button id="dupes-trash-all" class="danger">Trash every extra copy</button><span class="muted small">Keeps the best copy of each group (labelled / favourite / best-dated / shortest path).</span></div><div id="dupes-list"></div></div>
+      <div id="cleanup-dupes" class="tab"><div class="row"><button id="dupes-trash-all" class="danger">Trash every extra copy</button><span class="muted small">Keeps the best copy of each group (labelled / best-dated / shortest path).</span></div><div id="dupes-list"></div></div>
       <div id="cleanup-similar" class="tab">
-        <div class="row"><label>Strictness <input type="range" id="sim-dist" min="1" max="14" value="6" /> <span id="sim-dist-v">6</span></label><button id="sim-load">Find similar</button><span class="muted small">Click photos to mark them, then trash the marked ones. The largest is suggested as keeper.</span></div>
+        <div class="row"><label>Strictness <input type="range" id="sim-dist" min="1" max="14" value="6" /> <span id="sim-dist-v">6</span></label><button id="sim-load">Find similar</button><span class="muted small">Green = suggested keeper (original camera file, most pixels). Copies that look worse — WhatsApp, no camera data, lower resolution — are pre-marked red; click photos to change, then trash the marked ones.</span></div>
         <div id="similar-list"></div>
       </div>
       <div id="cleanup-trash" class="tab">
@@ -136,7 +158,7 @@
         <button data-tab="folders" class="active">By folder</button>
         <button data-tab="events">Suggested events</button>
         <button data-tab="places">Suggested places</button>
-        <button data-tab="labels">People, places, events &amp; tags</button>
+        <button data-tab="labels">People, places &amp; events</button>
       </div>
       <div id="org-folders" class="tab active">
         <p class="muted">Old backups are often already grouped in folders like “Natal 2008” or “Viagem Bahia”. Label a whole folder in one go.</p>
@@ -160,13 +182,13 @@
           <label>at least <input id="pl-min" type="number" value="5" min="1" style="width:4em" /> photos</label>
           <label><input id="pl-unl" type="checkbox" checked /> only unnamed</label>
           <button id="pl-load">Refresh</button>
-          <button id="pl-apply" title="Tag photos near any named place that don't have a place yet">Auto-tag near named places</button>
+          <button id="pl-apply" title="Label photos near any named place that don't have a place yet">Auto-label near named places</button>
         </div>
         <div id="places-list" class="suggestions"></div>
       </div>
       <div id="org-labels" class="tab">
         <div class="row">
-          <select id="lab-kind"><option value="person">People</option><option value="place">Places</option><option value="event">Events</option><option value="tag">Tags</option></select>
+          <select id="lab-kind"><option value="person">People</option><option value="place">Places</option><option value="event">Events</option></select>
           <input id="lab-new" placeholder="New label name (use / for hierarchy)" />
           <button id="lab-add">Add</button>
           <input id="lab-filter" placeholder="Filter…" />
@@ -197,8 +219,9 @@
       <h2>Replaced originals</h2>
       <div class="row"><span id="orig-info" class="muted"></span><button id="orig-delete" class="danger">Delete them</button></div>
       <h2>library.sqlite</h2>
-      <p class="muted">All your labels, birth dates, photo dates, ratings and notes are written to <code>library.sqlite</code> at the top of your library folder — a standard SQLite database that opens without this app (e.g. in DB Browser for SQLite). Ready-made views: <code>photos</code> and <code>people_in_photos</code> (with ages). It is updated automatically after every scan, after compressing and when you close the app.</p>
-      <div class="row"><button id="lib-write">Update library.sqlite now</button></div>
+      <p class="muted">Everything known about every photo — people, places, events, notes, dates (and how precisely they are known), where it came from, camera and exposure, SHA-256 checksums, the original name/size/checksum before compression and how it was compressed — is written to <code>library.sqlite</code> at the top of your library folder, a standard SQLite database that opens without this app (e.g. in DB Browser for SQLite). Ready-made views: <code>photos</code> and <code>people_in_photos</code> (with ages). Next to it, <code>library.sqlite.sha256</code> holds its checksum and <code>.organizer-backups</code> keeps one copy per day for the last 30 days. It is updated after every scan, after compressing and when you close the app.</p>
+      <div class="row"><button id="lib-write">Update library.sqlite now</button><button id="hist-show" class="ghost">History…</button></div>
+      <div id="history"></div>
     </section>
   </main>
 
@@ -217,23 +240,25 @@
       <tr><td><code>person:mom</code> <code>person:"Tia Ana"</code></td><td>people (several = all of them in the photo)</td></tr>
       <tr><td><code>person:mom|dad</code></td><td>either one</td></tr>
       <tr><td><code>person:joao age:5</code> <code>age:3..6</code> <code>age:>=80</code></td><td>age of the person in the photo (set birth dates in Organize → Labels → People); without <code>person:</code> = anyone pictured</td></tr>
-      <tr><td><code>place:bahia</code> <code>event:"Natal 2008"</code> <code>tag:beach</code></td><td>labels — parents include children; <code>*</code> = prefix (<code>tag:praia*</code>), <code>person:*</code> = any</td></tr>
-      <tr><td><code>-tag:blurry</code></td><td>minus = exclude</td></tr>
+      <tr><td><code>place:bahia</code> <code>event:"Natal 2008"</code></td><td>labels — parents include children; <code>*</code> = prefix (<code>event:natal*</code>), <code>person:*</code> = any</td></tr>
+      <tr><td><code>-event:natal*</code></td><td>minus = exclude</td></tr>
       <tr><td><code>year:2008</code> <code>year:2005..2009</code> <code>date:2009-12-24..2010-01-02</code></td><td>dates</td></tr>
       <tr><td><code>before:2000</code> <code>after:2015-06</code> <code>month:dez</code></td><td>more dates (month names in EN/PT)</td></tr>
       <tr><td><code>type:photo|video|raw|design</code> <code>ext:mov</code> <code>camera:canon</code></td><td>file properties</td></tr>
-      <tr><td><code>has:gps|date|people|place|event|tag|notes</code> <code>no:people</code></td><td>presence / absence</td></tr>
-      <tr><td><code>is:fav is:dup is:untagged is:portrait is:trashed</code></td><td>states</td></tr>
+      <tr><td><code>has:gps|date|people|place|event|notes|exif|lens</code> <code>no:people</code></td><td>presence / absence</td></tr>
+      <tr><td><code>is:dup is:untagged is:portrait is:trashed</code></td><td>states</td></tr>
+      <tr><td><code>is:unreviewed is:reviewed is:approx is:edited</code></td><td>not yet / already done in Review · date only roughly known · changed by you</td></tr>
+      <tr><td><code>origin:camera|phone|whatsapp|scanner|screenshot|edited|download|unknown</code></td><td>where the file came from (detected from the file name and camera data; you can correct it)</td></tr>
+      <tr><td><code>iso:>=800</code> <code>f:1.8</code> <code>f:2..4</code> <code>focal:50</code> <code>lens:"50mm"</code> <code>codec:hevc</code></td><td>camera settings recorded in the file</td></tr>
       <tr><td><code>near:-12.97,-38.50,5</code> <code>bbox:s,w,n,e</code></td><td>within 5 km of a point / inside a map rectangle (the Map's “Show visible in Library” writes this for you)</td></tr>
       <tr><td><code>is:pinned</code> <code>-has:gps</code></td><td>location set by you on the map / no location yet</td></tr>
-      <tr><td><code>rating:>=4</code> <code>size:>20mb</code> <code>width:>3000</code></td><td>comparisons</td></tr>
-      <tr><td><code>near:-12.97,-38.50,5</code></td><td>within 5 km of a point</td></tr>
+      <tr><td><code>size:>20mb</code> <code>width:>3000</code></td><td>comparisons</td></tr>
       <tr><td><code>path:"Fotos antigas"</code> <code>name:IMG_*</code> <code>datesrc:mtime</code></td><td>folder / file name / where the date came from</td></tr>
       <tr><td><code>sort:date</code> <code>sort:-size</code> <code>sort:random</code></td><td>ordering (default: newest first)</td></tr>
       <tr><td><code>praia natal</code></td><td>free words match path, notes, camera and any label (accents ignored)</td></tr>
     </table>
     <h3>Keyboard</h3>
-    <p class="small">Enter/double-click: open viewer · ←/→ in viewer · F favourite · 0–5 rating · Delete trash · Ctrl/⌘-A select all · Esc close / clear</p>
+    <p class="small">Enter/double-click: open viewer · ←/→ in viewer · Delete trash · Ctrl/⌘-A select all · Esc close / clear<br>Review: Enter save &amp; next · Ctrl+→ skip · Ctrl+← back · Ctrl+D copy previous · Alt+P/L/E/D/N jump to people/place/event/date/notes</p>
     <form method="dialog"><button>Close</button></form>
   </dialog>
 

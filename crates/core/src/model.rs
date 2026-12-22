@@ -25,8 +25,8 @@ pub struct FileSummary {
     pub taken_at: Option<i64>,
     pub thumb: Option<String>,
     pub status: String,
-    pub rating: i64,
-    pub favorite: bool,
+    /// None = date as recorded; "day" | "month" | "year" | "decade" when only roughly known.
+    pub date_prec: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +49,29 @@ pub struct FileDetail {
     pub error: Option<String>,
     /// "manual" when the location was set on the map.
     pub gps_src: Option<String>,
+    pub sha256: Option<String>,
+    /// SHA-256 of the original before compression (the copy on Google Drive).
+    pub orig_sha256: Option<String>,
+    pub origin: Option<String>,
+    pub origin_src: Option<String>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub software: Option<String>,
+    pub iso: Option<i64>,
+    pub exposure: Option<f64>,
+    pub fnumber: Option<f64>,
+    pub focal: Option<f64>,
+    pub alt: Option<f64>,
+    pub vcodec: Option<String>,
+    pub fps: Option<f64>,
+    pub acodec: Option<String>,
+    pub orig_name: Option<String>,
+    pub compress_params: Option<String>,
+    /// When the file first entered the catalog.
+    pub first_seen: Option<i64>,
+    pub reviewed_at: Option<i64>,
+    pub edited_at: Option<i64>,
     pub labels: Vec<Label>,
     /// Other files with exactly the same bytes.
     pub duplicates: Vec<FileSummary>,
@@ -60,7 +83,6 @@ pub enum LabelKind {
     Person,
     Place,
     Event,
-    Tag,
 }
 
 impl LabelKind {
@@ -69,7 +91,6 @@ impl LabelKind {
             LabelKind::Person => "person",
             LabelKind::Place => "place",
             LabelKind::Event => "event",
-            LabelKind::Tag => "tag",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -77,16 +98,10 @@ impl LabelKind {
             "person" | "people" | "who" => LabelKind::Person,
             "place" | "where" | "location" | "loc" => LabelKind::Place,
             "event" | "when" => LabelKind::Event,
-            "tag" | "tags" | "keyword" => LabelKind::Tag,
             _ => return None,
         })
     }
-    pub const ALL: [LabelKind; 4] = [
-        LabelKind::Person,
-        LabelKind::Place,
-        LabelKind::Event,
-        LabelKind::Tag,
-    ];
+    pub const ALL: [LabelKind; 3] = [LabelKind::Person, LabelKind::Place, LabelKind::Event];
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,9 +149,35 @@ pub struct KindStat {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FileUpdate {
-    pub rating: Option<i64>,
-    pub favorite: Option<bool>,
     pub notes: Option<String>,
-    /// Override the capture date (unix seconds, naive local time).
+    /// Override the capture date (unix seconds, naive local time), exact.
     pub taken_at: Option<i64>,
+    /// Override the capture date as text, possibly partial: "1985",
+    /// "1985-06", "1985-06-12", "1985-06-12 14:30", "1980s".
+    pub date: Option<String>,
+    /// camera | phone | whatsapp | scanner | screenshot | edited | download | unknown
+    pub origin: Option<String>,
+    /// Mark as done (or not) in Review.
+    pub reviewed: Option<bool>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub at: i64,
+    pub action: String,
+    pub root: Option<String>,
+    /// JSON
+    pub details: Option<String>,
+}
+
+pub const ORIGINS: [&str; 8] = [
+    "camera",
+    "phone",
+    "whatsapp",
+    "scanner",
+    "screenshot",
+    "edited",
+    "download",
+    "unknown",
+];

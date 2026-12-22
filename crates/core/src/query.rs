@@ -4,11 +4,12 @@
 //! person:mom person:"Tia Ana"      both people in the picture
 //! person:mom|dad                    either of them
 //! place:bahia event:"Natal 2008"    labels (child labels match too: place:brasil finds Bahia)
-//! tag:beach* -tag:blurry            prefix match, negation
+//! place:bahia* -event:natal*        prefix match, negation
 //! year:2005..2008 month:12 date:2009-12-24..2010-01-02 before:2000 after:2015-06
 //! type:video ext:mov camera:canon   file properties
 //! has:gps has:people no:place       presence / absence of things
-//! is:fav is:dup is:untagged is:trashed rating:>=4 size:>20mb
+//! is:dup is:untagged is:unreviewed is:approx is:trashed size:>20mb
+//! origin:whatsapp lens:50mm iso:>=800 f:1.8 focal:50 codec:hevc   recorded facts
 //! near:-12.97,-38.50,10             within 10 km of a coordinate
 //! bbox:south,west,north,east        inside a map rectangle; is:pinned = location set by hand
 //! path:"Fotos antigas" sort:-size   folder text, ordering
@@ -322,6 +323,36 @@ fn age_clause(v: &str, people: &[String], params: &mut Vec<Value>) -> Result<Str
     ))
 }
 
+/// `iso:800`, `iso:>=1600`, `f:1.8..2.8`
+fn num_clause(col: &str, v: &str, params: &mut Vec<Value>) -> Result<String> {
+    let bad = || anyhow!("bad number \"{v}\"");
+    if let Some((a, b)) = v.split_once("..") {
+        let mut c = vec![];
+        if !a.is_empty() {
+            params.push(Value::Real(a.parse().map_err(|_| bad())?));
+            c.push(format!("{col}>=?"));
+        }
+        if !b.is_empty() {
+            params.push(Value::Real(b.parse().map_err(|_| bad())?));
+            c.push(format!("{col}<=?"));
+        }
+        if c.is_empty() {
+            return Err(bad());
+        }
+        return Ok(format!("({})", c.join(" AND ")));
+    }
+    let (op, n) = comparison(v);
+    let n: f64 = n.parse().map_err(|_| bad())?;
+    if op == "=" {
+        // f:2.8 also finds 2.79…2.81 (cameras round differently)
+        params.push(Value::Real(n * 0.995));
+        params.push(Value::Real(n * 1.005));
+        return Ok(format!("{col} BETWEEN ? AND ?"));
+    }
+    params.push(Value::Real(n));
+    Ok(format!("{col}{op}?"))
+}
+
 fn has_clause(what: &str) -> Result<String> {
     let label_kind = |k: &str| {
         format!("f.id IN (SELECT fl.file_id FROM file_labels fl JOIN labels l ON l.id=fl.label_id WHERE l.kind='{k}')")
@@ -332,14 +363,15 @@ fn has_clause(what: &str) -> Result<String> {
         "people" | "person" | "faces" => label_kind("person"),
         "place" | "places" => label_kind("place"),
         "event" | "events" => label_kind("event"),
-        "tag" | "tags" => label_kind("tag"),
         "label" | "labels" => "f.id IN (SELECT file_id FROM file_labels)".into(),
         "notes" | "note" | "caption" => "f.notes IS NOT NULL".into(),
         "thumb" | "thumbnail" => "f.thumb IS NOT NULL".into(),
         "error" | "errors" => "f.error IS NOT NULL".into(),
         "camera" => "f.camera IS NOT NULL".into(),
+        "lens" => "f.lens IS NOT NULL".into(),
+        "exposure" | "exif" => "(f.iso IS NOT NULL OR f.exposure IS NOT NULL OR f.fnumber IS NOT NULL)".into(),
         "compressed" => "f.compressed_at IS NOT NULL".into(),
-        other => bail!("unknown has:{other} (try gps, date, people, place, event, tag, labels, notes, camera, error)"),
+        other => bail!("unknown has:{other} (try gps, date, people, place, event, labels, notes, camera, lens, exif, error)"),
     })
 }
 
@@ -467,7 +499,6 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
             Some("is") => {
                 for v in &t.values {
                     match v.to_lowercase().as_str() {
-                        "fav" | "favorite" | "favourite" | "star" | "starred" => ors.push("f.favorite=1".into()),
                         "trashed" | "trash" | "deleted" => status = Status::Trashed,
                         "missing" => status = Status::Missing,
                         "all" | "any" => status = Status::All,
@@ -482,6 +513,11 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                         "photo" | "image" => ors.push("f.kind IN ('image','raw')".into()),
                         "video" => ors.push("f.kind='video'".into()),
                         "compressed" => ors.push("f.compressed_at IS NOT NULL".into()),
+                        "approx" | "approximate" | "circa" => ors.push("f.date_prec IN ('month','year','decade')".into()),
+                        "reviewed" | "done" => ors.push("f.reviewed_at IS NOT NULL".into()),
+                        "unreviewed" | "todo" => ors.push("f.reviewed_at IS NULL".into()),
+                        "edited" => ors.push("f.edited_at IS NOT NULL".into()),
+                        "scan" | "scanned" => ors.push("f.origin='scanner'".into()),
                         "pinned" | "located" => ors.push("(f.gps_src='manual' AND f.lat IS NOT NULL)".into()),
                         "uncompressed" => ors.push("(f.compressed_at IS NULL AND f.size>0 AND f.kind IN ('image','raw','video'))".into()),
                         "small" | "tiny" => ors.push("(f.width IS NOT NULL AND MAX(f.width,f.height)<400)".into()),
@@ -497,12 +533,51 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                     ors.push(age_clause(v, &age_people, &mut params)?);
                 }
             }
-            Some("rating" | "stars" | "r") => {
+            Some("tag" | "tags" | "rating" | "stars") => {
+                bail!("tags and ratings are not part of this archive — use person:, place:, event: or notes (free words)")
+            }
+            Some("iso") => {
                 for v in &t.values {
-                    let (op, n) = comparison(v);
-                    let n: i64 = n.parse().map_err(|_| anyhow!("bad rating \"{v}\""))?;
-                    params.push(Value::Integer(n));
-                    ors.push(format!("f.rating{op}?"));
+                    ors.push(num_clause("f.iso", v, &mut params)?);
+                }
+            }
+            Some("f" | "aperture" | "fnumber") => {
+                for v in &t.values {
+                    ors.push(num_clause("f.fnumber", v, &mut params)?);
+                }
+            }
+            Some("focal" | "mm") => {
+                for v in &t.values {
+                    ors.push(num_clause("f.focal", v, &mut params)?);
+                }
+            }
+            Some("lens") => {
+                for v in &t.values {
+                    params.push(Value::Text(format!("%{}%", like_escape(&fold(v)))));
+                    ors.push("fold(f.lens) LIKE ? ESCAPE '\\'".into());
+                }
+            }
+            Some("codec") => {
+                for v in &t.values {
+                    params.push(Value::Text(v.to_lowercase()));
+                    params.push(Value::Text(v.to_lowercase()));
+                    ors.push("(f.vcodec=? OR f.acodec=?)".into());
+                }
+            }
+            Some("origin" | "source" | "from") => {
+                for v in &t.values {
+                    let o = match v.to_lowercase().as_str() {
+                        "wa" | "whatsapp" | "zap" => "whatsapp".to_string(),
+                        "scan" | "scanned" | "scanner" => "scanner".to_string(),
+                        "screenshot" | "print" | "screen" => "screenshot".to_string(),
+                        "phone" | "cell" | "mobile" | "celular" => "phone".to_string(),
+                        other => other.to_string(),
+                    };
+                    if !crate::model::ORIGINS.contains(&o.as_str()) {
+                        bail!("unknown origin:{v} (try {})", crate::model::ORIGINS.join(", "));
+                    }
+                    params.push(Value::Text(o));
+                    ors.push("f.origin=?".into());
                 }
             }
             Some("size") => {
@@ -520,7 +595,7 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                     ors.push(format!("f.{col}{op}?"));
                 }
             }
-            Some("source" | "datesrc" | "datesource") => {
+            Some("datesrc" | "datesource") => {
                 for v in &t.values {
                     params.push(Value::Text(v.to_lowercase()));
                     ors.push("f.taken_src=?".into());
@@ -573,15 +648,14 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                     "name" => format!("f.file_name COLLATE NOCASE {dir}"),
                     "path" => format!("f.rel_path COLLATE NOCASE {dir}"),
                     "size" => format!("f.size {dir}"),
-                    "rating" => format!("f.rating {dir}, f.taken_at"),
                     "added" | "scanned" | "id" => format!("f.id {dir}"),
                     "random" | "shuffle" => "random()".into(),
-                    other => bail!("unknown sort:{other} (date, name, path, size, rating, added, random)"),
+                    other => bail!("unknown sort:{other} (date, name, path, size, added, random)"),
                 };
                 continue;
             }
             Some(other) => bail!(
-                "unknown filter \"{other}:\" — try person, age, place, event, tag, year, month, type, has, is, camera, path, rating, size, near, sort"
+                "unknown filter \"{other}:\" — try person, age, place, event, year, month, type, has, is, origin, camera, lens, iso, path, size, near, sort"
             ),
         }
         if ors.is_empty() {
@@ -655,6 +729,9 @@ mod tests {
     #[test]
     fn compiles() {
         assert!(compile("person:mom year:2008 has:gps -is:dup size:>2mb sort:-size").is_ok());
+        assert!(compile("tag:x").is_err() && compile("rating:3").is_err());
+        let (c, _) = compile("origin:wa iso:100..400 f:2.8 is:unreviewed").unwrap();
+        assert_eq!(c.params.len(), 5);
         assert!(compile("bogus:thing").is_err());
         let (c, _) = compile("person:\"Tia Ana\" age:3..6").unwrap();
         assert!(c.where_sql.contains("age_at"));

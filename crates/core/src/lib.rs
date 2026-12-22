@@ -11,6 +11,7 @@ pub mod cluster;
 pub mod compress;
 pub mod db;
 pub mod fold;
+pub mod hashing;
 pub mod kind;
 pub mod labels;
 pub mod library;

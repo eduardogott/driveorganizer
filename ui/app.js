@@ -6,8 +6,10 @@ const invoke = (cmd, args) => T.core.invoke(cmd, args);
 const src = (p) => (p ? T.core.convertFileSrc(p) : "");
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const KINDS = ["person", "place", "event", "tag"];
-const KIND_NAMES = { person: "People", place: "Places", event: "Events", tag: "Tags" };
+const KINDS = ["person", "place", "event"];
+const KIND_NAMES = { person: "People", place: "Places", event: "Events" };
+const ORIGINS = { camera: "Camera", phone: "Phone", whatsapp: "WhatsApp", scanner: "Scanned print", screenshot: "Screenshot", edited: "Edited", download: "Downloaded", unknown: "Unknown" };
+const DATE_SRC = { exif: "camera", sidecar: "Google", video: "video", filename: "file name", mtime: "file time ⚠", manual: "set by you", scan: "scan date ⚠" };
 
 // ---------- helpers ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -25,6 +27,57 @@ function fmtDate(t, withTime = true) {
   return withTime ? `${s} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}` : s;
 }
 const ymd = (t) => fmtDate(t, false);
+// A date that may be only roughly known (prec: day | month | year | decade).
+function fmtDateP(t, prec) {
+  if (t == null) return "—";
+  const s = fmtDate(t);
+  return { decade: `${s.slice(0, 3)}0s`, year: `~${s.slice(0, 4)}`, month: `~${s.slice(0, 7)}`, day: s.slice(0, 10) }[prec] || s;
+}
+// What to prefill when editing a date: the same text the user would type.
+const dateInput = (t, prec) => (t == null ? "" : fmtDateP(t, prec).replace("~", ""));
+function exposureText(d) {
+  const p = [];
+  if (d.exposure) p.push(d.exposure >= 0.5 ? `${+d.exposure.toFixed(1)} s` : `1/${Math.round(1 / d.exposure)} s`);
+  if (d.fnumber) p.push(`f/${+d.fnumber.toFixed(1)}`);
+  if (d.iso) p.push(`ISO ${d.iso}`);
+  if (d.focal) p.push(`${+d.focal.toFixed(0)} mm`);
+  return p.join(" · ");
+}
+function cameraText(d) {
+  const mk = d.make || "", md = d.model || "";
+  const cam = md.toLowerCase().startsWith(mk.toLowerCase().split(" ")[0]) ? md : `${mk} ${md}`.trim();
+  return cam || d.camera || "";
+}
+// Recorded facts as <dt>/<dd> rows (shared by the detail panel and Review).
+function factsHTML(d) {
+  const rows = [];
+  const cam = cameraText(d); if (cam) rows.push(["Camera", esc(cam)]);
+  if (d.lens) rows.push(["Lens", esc(d.lens)]);
+  const ex = exposureText(d); if (ex) rows.push(["Exposure", ex]);
+  if (d.vcodec) rows.push(["Video", `${esc(d.vcodec.toUpperCase())}${d.fps ? ` · ${d.fps} fps` : ""}${d.acodec ? ` · ${esc(d.acodec)} audio` : ""}`]);
+  if (d.software) rows.push(["Software", esc(d.software)]);
+  if (d.alt != null) rows.push(["Altitude", `${Math.round(d.alt)} m`]);
+  return rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+}
+function provenanceHTML(d) {
+  const rows = [];
+  if (d.sha256) rows.push(["SHA-256", `<code class="hash" title="${esc(d.sha256)}">${esc(d.sha256.slice(0, 16))}…</code>`]);
+  if (d.compressed_at && d.orig_size !== d.size) {
+    rows.push(["Original", `${d.orig_name && d.orig_name !== d.file_name ? `${esc(d.orig_name)} · ` : ""}${bytes(d.orig_size)} (still on Google Drive)`]);
+    if (d.compress_params) rows.push(["Compressed", `${fmtDate(d.compressed_at)} · ${esc(d.compress_params)}`]);
+  }
+  if (d.first_seen) rows.push(["Added", fmtDate(d.first_seen)]);
+  if (d.edited_at) rows.push(["Edited", fmtDate(d.edited_at)]);
+  if (d.reviewed_at) rows.push(["Reviewed", fmtDate(d.reviewed_at)]);
+  return rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
+}
+function originSelect(id, value, src) {
+  return `<select id="${id}" title="Where the file came from">${Object.entries(ORIGINS).map(([k, v]) => `<option value="${k}"${k === (value || "unknown") ? " selected" : ""}>${v}</option>`).join("")}</select>${src === "manual" ? ` <span class="muted small">set by you</span>` : value ? ` <span class="muted small">detected</span>` : ""}`;
+}
+async function askDate(t, prec) {
+  const v = window.prompt("Date taken. If you only roughly know it, write just what you know:\n1985-06-12 14:30   ·   1985-06-12   ·   1985-06   ·   1985   ·   1980s", dateInput(t, prec));
+  return v && v.trim() ? v.trim() : null;
+}
 function dur(s) { if (!s) return ""; s = Math.round(s); const m = Math.floor(s / 60); return `${m}:${String(s % 60).padStart(2, "0")}`; }
 function num(n) { return Number(n || 0).toLocaleString(); }
 function toast(msg, isErr = false) {
@@ -102,8 +155,7 @@ function tileHTML(f, extraClass = "", selection = lib.sel) {
   const sel = selection?.has(f.id) ? " sel" : "";
   const img = f.thumb ? `<img loading="lazy" src="${src(f.thumb)}" alt="">` : `<div class="ph">${esc(f.kind)}<br>${esc(f.file_name)}</div>`;
   const badge = f.kind === "video" ? `<span class="badge">▶ ${dur(f.duration)}</span>` : f.kind === "raw" ? `<span class="badge">RAW</span>` : "";
-  const fav = f.favorite ? `<span class="fav">★</span>` : "";
-  return `<div class="tile${sel}${extraClass}" data-id="${f.id}" title="${esc(f.rel_path)}\n${fmtDate(f.taken_at)}">${img}${badge}${fav}</div>`;
+  return `<div class="tile${sel}${extraClass}" data-id="${f.id}" title="${esc(f.rel_path)}\n${fmtDateP(f.taken_at, f.date_prec)}">${img}${badge}</div>`;
 }
 
 async function runSearch(reset = true) {
@@ -218,15 +270,6 @@ $("#grid").addEventListener("keydown", async (e) => {
 
 async function quickKeys(e, ids) {
   if (!ids.length) return false;
-  if (e.key === "f" || e.key === "F") {
-    const anyNot = ids.some((id) => !lib.items.find((f) => f.id === id)?.favorite);
-    await call("update_files", { ids, update: { favorite: anyNot } });
-    ids.forEach((id) => { const f = lib.items.find((x) => x.id === id); if (f) f.favorite = anyNot; });
-    refreshTiles(ids); renderDetail(); return true;
-  }
-  if (/^[0-5]$/.test(e.key)) {
-    await call("update_files", { ids, update: { rating: +e.key } }); toast(`Rated ${ids.length} × ${"★".repeat(+e.key) || "0"}`); renderDetail(); return true;
-  }
   if (e.key === "Delete" || e.key === "Backspace") {
     if (lib.query.includes("is:trashed")) return false;
     await trashIds(ids); return true;
@@ -267,19 +310,15 @@ async function renderDetail() {
   if (ids.length > 1) { renderBulk(el, ids); return; }
   const d = await invoke("file_detail", { id: ids[0] });
   if (token !== detailToken) return;
-  const dateSrc = { exif: "camera", sidecar: "Google", video: "video", filename: "file name", mtime: "file time ⚠", manual: "set by you" }[d.taken_src] || d.taken_src || "";
-  const stars = [1, 2, 3, 4, 5].map((n) => `<span data-r="${n}" class="${n <= d.rating ? "on" : ""}">★</span>`).join("");
+  const dateSrc = DATE_SRC[d.taken_src] || d.taken_src || "";
   el.innerHTML = `
     ${d.thumb ? `<img class="preview" src="${src(d.thumb)}" alt="">` : `<div class="preview ph" style="height:120px;display:grid;place-items:center">${esc(d.kind)}</div>`}
     <h3>${esc(d.file_name)}</h3>
-    <div class="row" style="margin:4px 0">
-      <span class="stars" id="d-stars">${stars}</span>
-      <button class="ghost small" id="d-fav">${d.favorite ? "★ Favourite" : "☆ Favourite"}</button>
-    </div>
     <dl class="meta">
-      <dt>Date</dt><dd>${fmtDate(d.taken_at)} <span class="muted small">${esc(dateSrc)}</span> <button class="ghost small" id="d-setdate">edit</button></dd>
+      <dt>Date</dt><dd>${fmtDateP(d.taken_at, d.date_prec)} <span class="muted small">${esc(dateSrc)}</span> <button class="ghost small" id="d-setdate">edit</button></dd>
+      <dt>Origin</dt><dd>${originSelect("d-origin", d.origin, d.origin_src)}</dd>
       <dt>Size</dt><dd>${bytes(d.size)}${d.width ? ` · ${d.width}×${d.height}` : ""}${d.duration ? ` · ${dur(d.duration)}` : ""}</dd>
-      ${d.camera ? `<dt>Camera</dt><dd>${esc(d.camera)}</dd>` : ""}
+      ${factsHTML(d)}
       <dt>Location</dt><dd>${d.lat != null
         ? `<a href="#" id="d-map" title="Show on the map">${d.lat.toFixed(5)}, ${d.lon.toFixed(5)}</a> <span class="muted small">${d.gps_src === "manual" ? "set by you" : "camera"}</span><br><button class="ghost small" id="d-pick">Move</button> <button class="ghost small" id="d-near">Nearby</button> <button class="ghost small" id="d-unloc">Remove</button>`
         : `<span class="muted">none</span> <button class="ghost small" id="d-pick">Set on map</button>`}</dd>
@@ -287,6 +326,7 @@ async function renderDetail() {
       ${d.compressed_at && d.orig_size !== d.size ? `<dt>Compressed</dt><dd>${bytes(d.orig_size)} → ${bytes(d.size)}</dd>` : ""}
       ${d.error ? `<dt>Error</dt><dd style="color:var(--danger)">${esc(d.error)}</dd>` : ""}
     </dl>
+    <details class="section prov"><summary class="small muted">Checksum &amp; history</summary><dl class="meta">${provenanceHTML(d)}</dl></details>
     <div class="section"><h4>Labels</h4>
       <div class="chips">${d.labels.map((l) => chipHTML(l, d.taken_at)).join("") || `<span class="muted small">none yet</span>`}</div>
       ${addLabelHTML()}
@@ -296,11 +336,7 @@ async function renderDetail() {
     <div class="section row"><button class="danger small" id="d-trash">${d.status === "trashed" ? "Restore" : "Move to trash"}</button></div>`;
   wireAddLabel(el, [d.id]);
   wireChips(el, [d.id]);
-  $("#d-stars").addEventListener("click", async (e) => {
-    const r = +e.target.dataset.r; if (!r) return;
-    await call("update_files", { ids: [d.id], update: { rating: r === d.rating ? 0 : r } }); renderDetail();
-  });
-  $("#d-fav").addEventListener("click", async () => { await call("update_files", { ids: [d.id], update: { favorite: !d.favorite } }); const f = lib.items.find((x) => x.id === d.id); if (f) f.favorite = !d.favorite; refreshTiles([d.id]); });
+  $("#d-origin").addEventListener("change", async (e) => { await call("update_files", { ids: [d.id], update: { origin: e.target.value } }); renderDetail(); });
   $("#d-notes").addEventListener("change", (e) => call("update_files", { ids: [d.id], update: { notes: e.target.value } }));
   $("#d-open").addEventListener("click", () => call("open_path", { path: d.abs_path }));
   $("#d-reveal").addEventListener("click", () => call("reveal", { path: d.abs_path }));
@@ -311,12 +347,11 @@ async function renderDetail() {
   $("#d-pick").addEventListener("click", () => startPick([d.id]));
   $("#d-unloc")?.addEventListener("click", () => removeLocation([d.id]));
   $("#d-setdate").addEventListener("click", async () => {
-    const v = window.prompt("Date taken (YYYY-MM-DD or YYYY-MM-DD HH:MM)", d.taken_at ? fmtDate(d.taken_at) : "");
-    if (!v) return;
-    const m = v.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?$/);
-    if (!m) return toast("Use YYYY-MM-DD or YYYY-MM-DD HH:MM", true);
-    const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 12), +(m[5] || 0)) / 1000;
-    await call("update_files", { ids: [d.id], update: { taken_at: t } }); renderDetail();
+    const v = await askDate(d.taken_at, d.date_prec); if (!v) return;
+    await call("update_files", { ids: [d.id], update: { date: v } });
+    const f = lib.items.find((x) => x.id === d.id); const nd = await invoke("file_detail", { id: d.id });
+    if (f) { f.taken_at = nd.taken_at; f.date_prec = nd.date_prec; refreshTiles([d.id]); }
+    renderDetail();
   });
   $("#d-trash").addEventListener("click", async () => {
     if (d.status === "trashed") { await call("restore", { ids: [d.id] }); toast("Restored"); runSearch(); }
@@ -350,13 +385,13 @@ function chipHTML(l, taken) {
   return `<span class="chip ${l.kind}" data-label="${l.id}" title="${esc(KIND_NAMES[l.kind])}${l.birth_date ? `, born ${esc(l.birth_date)}` : ""} — click to search"><b>${esc(l.name)}</b>${age != null ? ` <span class="muted">(${age})</span>` : ""}<button class="x" title="Remove">×</button></span>`;
 }
 function addLabelHTML() {
-  return `<div class="addlabel">${KINDS.map((k) => `<span class="k-${k}">${k === "person" ? "＋ Person" : k === "place" ? "＋ Place" : k === "event" ? "＋ Event" : "＋ Tag"}</span><input data-kind="${k}" list="dl-${k}" placeholder="${{ person: "Name (e.g. Vovó Maria)", place: "Brasil/Bahia/Salvador", event: "Natal 2008", tag: "praia, aniversário…" }[k]}">`).join("")}</div>`;
+  return `<div class="addlabel">${KINDS.map((k) => `<span class="k-${k}">${{ person: "＋ Person", place: "＋ Place", event: "＋ Event" }[k]}</span><input data-kind="${k}" list="dl-${k}" placeholder="${{ person: "Name (e.g. Vovó Maria)", place: "Brasil/Bahia/Salvador", event: "Natal 2008" }[k]}">`).join("")}</div>`;
 }
 function wireAddLabel(el, ids) {
   $$(".addlabel input", el).forEach((inp) => inp.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter" || !inp.value.trim()) return;
     e.stopPropagation();
-    const names = inp.dataset.kind === "tag" ? inp.value.split(",").map((s) => s.trim()).filter(Boolean) : [inp.value.trim()];
+    const names = inp.dataset.kind === "person" ? inp.value.split(",").map((s) => s.trim()).filter(Boolean) : [inp.value.trim()];
     for (const name of names) await call("assign_new", { fileIds: ids, kind: inp.dataset.kind, name });
     toast(`${names.join(", ")} → ${ids.length} file${ids.length > 1 ? "s" : ""}`);
     const kind = inp.dataset.kind;
@@ -375,12 +410,13 @@ function wireChips(el, ids) {
 
 async function renderBulk(el, ids) {
   el.innerHTML = `<h3>${num(ids.length)} selected</h3>
-    <div class="section"><h4>Add to all</h4>${addLabelHTML()}<p class="small muted">Press Enter to apply. Several tags: separate with commas.</p></div>
+    <div class="section"><h4>Add to all</h4>${addLabelHTML()}<p class="small muted">Press Enter to apply. Several people: separate with commas.</p></div>
     <div class="section"><h4>Remove from all</h4><div class="chips" id="bulk-labels"><span class="muted small">loading…</span></div></div>
-    <div class="section row">
-      <button class="small" id="b-fav">★ Favourite</button><button class="small" id="b-unfav">☆ Unfavourite</button>
-      <select id="b-rate"><option value="">Rating…</option>${[0, 1, 2, 3, 4, 5].map((n) => `<option>${n}</option>`).join("")}</select>
-    </div>
+    <div class="section"><h4>Date &amp; origin</h4><div class="row" style="margin:0">
+      <button class="small" id="b-date">Set date…</button>
+      <select id="b-origin"><option value="">Origin…</option>${Object.entries(ORIGINS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}</select>
+      <button class="small ghost" id="b-rev">Mark reviewed</button></div>
+      <p class="small muted">A date can be partial: 1985, 1985-06 or 1980s.</p></div>
     <div class="section"><h4>Location</h4><div class="row" style="margin:0">
       <button class="small" id="b-pick">Set on map</button><button class="small ghost" id="b-unloc">Remove location</button></div>
       <p class="small muted">Click where they were taken, or on one of your places to also label them.</p></div>
@@ -389,9 +425,16 @@ async function renderBulk(el, ids) {
       <p class="small muted">For a camera whose clock was wrong. y = years, d = days, h = hours, m = minutes.</p></div>
     <div class="section row"><button class="danger small" id="b-trash">Move ${num(ids.length)} to trash</button></div>`;
   wireAddLabel(el, ids);
-  $("#b-fav").addEventListener("click", async () => { await call("update_files", { ids, update: { favorite: true } }); ids.forEach((id) => { const f = lib.items.find((x) => x.id === id); if (f) f.favorite = true; }); refreshTiles(ids); });
-  $("#b-unfav").addEventListener("click", async () => { await call("update_files", { ids, update: { favorite: false } }); ids.forEach((id) => { const f = lib.items.find((x) => x.id === id); if (f) f.favorite = false; }); refreshTiles(ids); });
-  $("#b-rate").addEventListener("change", async (e) => { if (e.target.value === "") return; await call("update_files", { ids, update: { rating: +e.target.value } }); toast(`Rated ${ids.length} files`); });
+  $("#b-date").addEventListener("click", async () => {
+    const v = await askDate(null); if (!v) return;
+    if (!(await confirmBox(`Set the date of ${ids.length} files to ${v}?`))) return;
+    await call("update_files", { ids, update: { date: v } }); toast(`Date set on ${ids.length} files`); runSearch();
+  });
+  $("#b-origin").addEventListener("change", async (e) => {
+    if (!e.target.value) return;
+    await call("update_files", { ids, update: { origin: e.target.value } }); toast(`${ORIGINS[e.target.value]} → ${ids.length} files`); e.target.value = "";
+  });
+  $("#b-rev").addEventListener("click", async () => { await call("update_files", { ids, update: { reviewed: true } }); toast(`Marked ${ids.length} files reviewed`); });
   $("#b-trash").addEventListener("click", () => trashIds(ids));
   $("#b-pick").addEventListener("click", () => startPick(ids));
   $("#b-unloc").addEventListener("click", () => removeLocation(ids));
@@ -429,7 +472,7 @@ async function openViewer(i) {
   else media = `<img src="${src(f.thumb)}" alt=""><div class="muted small" style="position:absolute;bottom:10px">Preview only (${esc(f.file_name.split(".").pop())} can't be shown in the browser)</div>`;
   const lb = $("#lightbox");
   lb.innerHTML = `<div class="stage">${media}<button class="nav prev">‹</button><button class="nav next">›</button><button class="close">✕</button></div>
-    <div class="bar"><b>${esc(f.file_name)}</b><span class="muted">${fmtDate(f.taken_at)}</span><span class="muted">${esc(f.rel_path)}</span><span class="spacer"></span><span class="muted small">${i + 1} / ${num(lib.total)} · F fav · 0–5 rate · Del trash · Esc close</span></div>`;
+    <div class="bar"><b>${esc(f.file_name)}</b><span class="muted">${fmtDateP(f.taken_at, f.date_prec)}</span><span class="muted">${esc(f.rel_path)}</span><span class="spacer"></span><span class="muted small">${i + 1} / ${num(lib.total)} · Del trash · Esc close</span></div>`;
   lb.classList.remove("hidden");
   $(".prev", lb).onclick = () => openViewer(viewerIndex - 1);
   $(".next", lb).onclick = async () => { if (viewerIndex + 1 >= lib.items.length) await runSearch(false); openViewer(viewerIndex + 1); };
@@ -598,9 +641,9 @@ async function loadSimilar() {
   $("#similar-list").innerHTML = `<p class="muted">Comparing…</p>`;
   const groups = await call("similar_groups", { maxDistance: +$("#sim-dist").value, offset: 0, limit: 120 });
   $("#similar-list").innerHTML = groups.length ? groups.map((g) => `<div class="group">
-    <div class="head"><b>${g.files.length} similar</b><span class="muted">${bytes(g.wasted)} if only the largest is kept</span><span class="spacer"></span>
-    <button class="small" data-mark-others>Mark all but largest</button><button class="small danger" data-trash-marked>Trash marked</button></div>
-    <div class="grid">${g.files.map((f) => tileHTML(f, f.id === g.keep_id ? " keep" : "", null).replace(/<\/div>$/, `<span class="cap">${f.width || "?"}×${f.height || "?"} · ${bytes(f.size)} · ${esc(f.rel_path)}</span></div>`)).join("")}</div></div>`).join("")
+    <div class="head"><b>${g.files.length} similar</b><span class="muted">${bytes(g.wasted)} if only the green one is kept</span><span class="spacer"></span>
+    <button class="small" data-mark-others>Mark all but keeper</button><button class="small danger" data-trash-marked>Trash marked</button></div>
+    <div class="grid">${g.files.map((f) => { const w = (g.worse || []).find((x) => x[0] === f.id); return tileHTML(f, f.id === g.keep_id ? " keep" : w ? " marked" : "", null).replace(/<\/div>$/, `${w ? `<span class="why" title="${esc(w[1])}">${esc(w[1])}</span>` : ""}<span class="cap">${f.width || "?"}×${f.height || "?"} · ${bytes(f.size)} · ${esc(f.rel_path)}</span></div>`); }).join("")}</div></div>`).join("")
     : `<p class="muted">No similar photos at this strictness.</p>`;
 }
 $("#similar-list").addEventListener("click", async (e) => {
@@ -646,7 +689,7 @@ async function loadFolders() {
       return `<tr data-i="${folderData.indexOf(f)}"><td>${f.cover ? `<img class="cover" src="${src(f.cover)}" alt="">` : ""}</td>
       <td><a href="#" data-open>${esc(f.dir || "(top folder)")}</a></td><td class="num">${num(f.media)}</td>
       <td class="small">${f.first_taken ? `${ymd(f.first_taken)} → ${ymd(f.last_taken)}` : "—"}</td><td class="num">${pct}%</td>
-      <td><div class="row" style="margin:0;flex-wrap:nowrap"><select data-kind><option value="event">Event</option><option value="place">Place</option><option value="person">Person</option><option value="tag">Tag</option></select>
+      <td><div class="row" style="margin:0;flex-wrap:nowrap"><select data-kind><option value="event">Event</option><option value="place">Place</option><option value="person">Person</option></select>
       <input data-name list="dl-event" value="${esc(leaf)}" style="width:190px"><label class="small"><input type="checkbox" data-rec> + subfolders</label><button class="small" data-apply>Apply</button></div></td></tr>`;
     }).join("");
 }
@@ -691,8 +734,8 @@ $("#events-list").addEventListener("keydown", (e) => { if (e.key === "Enter" && 
 
 $("#pl-load").addEventListener("click", loadPlaces);
 $("#pl-apply").addEventListener("click", async () => {
-  const km = window.prompt("Tag photos within how many km of a named place?", "1"); if (!km) return;
-  const n = await call("apply_places", { radiusKm: +km }); toast(`Tagged ${n} photos with their nearest named place`);
+  const km = window.prompt("Label photos within how many km of a named place?", "1"); if (!km) return;
+  const n = await call("apply_places", { radiusKm: +km }); toast(`Labelled ${n} photos with their nearest named place`);
 });
 let placeData = [];
 async function loadPlaces() {
@@ -940,11 +983,12 @@ $("#map-find").addEventListener("keydown", async (e) => {
 });
 
 // ---------- pick mode: set the location of photos by clicking ----------
-function startPick(ids) {
+// `back`: the view to return to afterwards; `thumbs`: preview images.
+function startPick(ids, back = "library", thumbs = null) {
   if (!ids.length) return;
-  mapState.pick = { ids };
+  mapState.pick = { ids, back };
   show("map");
-  const thumbs = ids.slice(0, 8).map((id) => lib.items.find((f) => f.id === id)?.thumb).filter(Boolean);
+  thumbs = thumbs || ids.slice(0, 8).map((id) => lib.items.find((f) => f.id === id)?.thumb).filter(Boolean);
   $("#map-pick").innerHTML = `<span class="thumbs">${thumbs.map((t) => `<img src="${src(t)}" alt="">`).join("")}</span>
     <span>Click on the map where ${ids.length === 1 ? "this photo was" : `these <b>${num(ids.length)}</b> photos were`} taken — or click one of your places to also label ${ids.length === 1 ? "it" : "them"} with that place.</span>
     <span class="spacer"></span><button class="small ghost" data-cancel>Cancel (Esc)</button>`;
@@ -954,14 +998,15 @@ function startPick(ids) {
   setTimeout(() => mapState.map.invalidateSize(), 0);
   $("[data-cancel]", $("#map-pick")).addEventListener("click", () => endPick(true));
 }
-function endPick(backToLibrary) {
+function endPick(goBack) {
   if (mapState.temp) { mapState.map.removeLayer(mapState.temp); mapState.temp = null; }
+  const back = mapState.pick?.back || "library";
   mapState.pick = null;
   $("#map-pick").classList.add("hidden");
   $("#map").classList.remove("picking");
   setTimeout(() => mapState.map?.invalidateSize(), 0);
   mapState.loaded = null; // reload points next time the map is shown
-  if (backToLibrary) { show("library"); renderDetail(); }
+  if (goBack) { show(back); if (back === "library") renderDetail(); }
 }
 function pickAt(latlng, place) {
   const ids = mapState.pick.ids;
@@ -998,6 +1043,203 @@ views.map = async () => {
   setTimeout(() => mapState.map.invalidateSize(), 0);
   if (!mapState.loaded) await loadMap(); else renderPlaces();
 };
+
+// =====================================================================
+// REVIEW — one photo at a time, keyboard first
+// =====================================================================
+const rv = { query: "", ids: [], i: 0, d: null, last: null, loadedFor: null };
+const REVIEW_KINDS = [["person", "People", "P", "Names, comma separated"], ["place", "Place", "L", "Brasil/Bahia/Salvador"], ["event", "Event", "E", "Natal 2008"]];
+
+views.review = async () => {
+  if (!$("#rv-q").value) $("#rv-q").value = $("#rv-preset").value;
+  if (rv.loadedFor !== $("#rv-q").value) await rvLoad();
+  else rvRender();
+};
+$("#rv-preset").addEventListener("change", (e) => { $("#rv-q").value = e.target.value; rvLoad(); });
+$("#rv-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.stopPropagation(); rvLoad(); } });
+$("#rv-from-lib").addEventListener("click", () => { $("#rv-q").value = `${effectiveQuery(lib.query)}`; rvLoad(); });
+
+async function rvLoad() {
+  const q = $("#rv-q").value.trim();
+  try {
+    rv.ids = await invoke("search_ids", { query: effectiveQuery(q) });
+    $("#rv-error").classList.add("hidden");
+  } catch (e) { $("#rv-error").textContent = String(e); $("#rv-error").classList.remove("hidden"); return; }
+  rv.loadedFor = q; rv.i = 0;
+  await rvRender();
+}
+
+async function rvRender() {
+  const body = $("#rv-body");
+  if (!rv.ids.length) {
+    body.innerHTML = `<div class="rv-empty"><h2>Nothing to review here 🎉</h2><p class="muted">Pick another queue above, or write any search (e.g. <code>path:"Fotos antigas" is:unreviewed</code>).</p></div>`;
+    return;
+  }
+  rv.i = Math.max(0, Math.min(rv.i, rv.ids.length - 1));
+  const d = (rv.d = await invoke("file_detail", { id: rv.ids[rv.i] }));
+  const media = d.kind === "video" ? `<video src="${src(d.abs_path)}" controls></video>`
+    : STILL_EXT.test(d.file_name) ? `<img src="${src(d.abs_path)}" alt="" onerror="this.src='${src(d.thumb)}'">`
+    : `<img src="${src(d.thumb)}" alt="">`;
+  const recent = await invoke("recent_labels", { kind: "person", limit: 12 });
+  const byKind = (k) => d.labels.filter((l) => l.kind === k);
+  const last = rv.last;
+  const lastText = last ? [...last.labels.map((l) => l.name), last.notes ? "notes" : ""].filter(Boolean).join(", ") : "";
+  body.innerHTML = `
+    <div class="rv-stage">${media}
+      <div class="rv-top"><b>${num(rv.i + 1)}</b> / ${num(rv.ids.length)} <span class="muted">· ${esc(d.rel_path)}</span>${d.reviewed_at ? ` <span class="pill ok">reviewed</span>` : ""}</div>
+    </div>
+    <aside class="rv-form">
+      ${REVIEW_KINDS.map(([k, title, key, ph]) => `<div class="rv-field"><label>${title} <kbd>Alt+${key}</kbd></label>
+        <div class="chips">${byKind(k).map((l) => chipHTML(l, d.taken_at)).join("")}</div>
+        <input data-kind="${k}" list="dl-${k}" placeholder="${ph}">
+        ${k === "person" && recent.length ? `<div class="rv-recent">${recent.filter((l) => !byKind("person").some((x) => x.id === l.id)).map((l) => `<button class="ghost small" data-add="${l.id}">${esc(l.name)}</button>`).join("")}</div>` : ""}
+      </div>`).join("")}
+      <div class="rv-field"><label>Date <kbd>Alt+D</kbd> <span class="muted small">${esc(DATE_SRC[d.taken_src] || d.taken_src || "")}</span></label>
+        <input id="rv-date" value="${esc(dateInput(d.taken_at, d.date_prec))}" placeholder="1985-06-12 · 1985-06 · 1985 · 1980s" data-orig="${esc(dateInput(d.taken_at, d.date_prec))}"></div>
+      <div class="rv-field"><label>Origin</label>${originSelect("rv-origin", d.origin, d.origin_src)}</div>
+      <div class="rv-field"><label>Notes <kbd>Alt+N</kbd></label><textarea id="rv-notes" rows="3" placeholder="Who, where, what happened… (Ctrl+Enter = save &amp; next)">${esc(d.notes || "")}</textarea></div>
+      <div class="rv-field"><label>Location</label>${d.lat != null ? `<span>${d.lat.toFixed(4)}, ${d.lon.toFixed(4)}</span> <span class="muted small">${d.gps_src === "manual" ? "set by you" : "camera"}</span> ` : `<span class="muted">none</span> `}<button class="ghost small" id="rv-pick">${d.lat != null ? "Move" : "Set on map"}</button></div>
+      <details class="rv-facts"><summary class="small muted">Recorded facts</summary><dl class="meta">
+        <dt>Size</dt><dd>${bytes(d.size)}${d.width ? ` · ${d.width}×${d.height}` : ""}${d.duration ? ` · ${dur(d.duration)}` : ""}</dd>
+        ${factsHTML(d)}${provenanceHTML(d)}</dl></details>
+      <div class="rv-actions">
+        <button class="primary" id="rv-save" title="Enter">Save &amp; next ⏎</button>
+        <button id="rv-skip" title="Ctrl+→">Skip</button>
+        <button class="ghost" id="rv-back" title="Ctrl+←"${rv.i ? "" : " disabled"}>Back</button>
+      </div>
+      <div class="rv-actions">
+        <button class="ghost small" id="rv-copy" title="Ctrl+D"${last ? "" : " disabled"}>Copy previous${lastText ? `: ${esc(lastText.length > 40 ? lastText.slice(0, 40) + "…" : lastText)}` : ""}</button>
+        <button class="ghost small" id="rv-apply" title="Give the next photos the same people, place and event">Apply to next…</button>
+      </div>
+      <p class="small muted">People, place and event are saved as soon as you press Enter in their box. Copy never touches dates or camera data.</p>
+    </aside>`;
+  wireReview(body, d);
+  setTimeout(() => $('#rv-body input[data-kind="person"]')?.focus(), 0);
+}
+
+function wireReview(body, d) {
+  $$(".rv-form input[data-kind]", body).forEach((inp) => inp.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault(); e.stopPropagation();
+    if (!inp.value.trim()) return rvSave();
+    const names = inp.dataset.kind === "person" ? inp.value.split(",").map((s) => s.trim()).filter(Boolean) : [inp.value.trim()];
+    for (const name of names) await call("assign_new", { fileIds: [d.id], kind: inp.dataset.kind, name });
+    const kind = inp.dataset.kind;
+    await refreshLabels(); await rvKeepEdits(rvRender);
+    $(`#rv-body input[data-kind="${kind}"]`)?.focus();
+  }));
+  $$(".chip", body).forEach((c) => c.addEventListener("click", async (e) => {
+    if (!e.target.classList.contains("x")) return;
+    await call("unassign", { fileIds: [d.id], labelId: +c.dataset.label }); rvKeepEdits(rvRender);
+  }));
+  $$("[data-add]", body).forEach((b) => b.addEventListener("click", async () => {
+    await call("assign", { fileIds: [d.id], labelId: +b.dataset.add }); rvKeepEdits(rvRender);
+  }));
+  $("#rv-date").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); rvSave(); } });
+  $("#rv-notes").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); rvSave(); } });
+  $("#rv-save").addEventListener("click", () => rvSave());
+  $("#rv-skip").addEventListener("click", () => rvGo(1));
+  $("#rv-back").addEventListener("click", () => rvGo(-1));
+  $("#rv-copy").addEventListener("click", rvCopy);
+  $("#rv-apply").addEventListener("click", rvApply);
+  $("#rv-pick").addEventListener("click", async () => { await rvSaveFields(); startPick([d.id], "review", d.thumb ? [d.thumb] : []); rv.loadedFor = $("#rv-q").value.trim(); });
+}
+
+// Re-render without losing what was typed in the date / notes boxes.
+async function rvKeepEdits(fn) {
+  const date = $("#rv-date")?.value, notes = $("#rv-notes")?.value, origin = $("#rv-origin")?.value;
+  await fn();
+  if (date != null) $("#rv-date").value = date;
+  if (notes != null) $("#rv-notes").value = notes;
+  if (origin != null) $("#rv-origin").value = origin;
+}
+
+// Save date / origin / notes if they changed. Returns false on a bad date.
+async function rvSaveFields() {
+  const d = rv.d; if (!d) return true;
+  const upd = {};
+  const date = $("#rv-date").value.trim();
+  if (date && date !== $("#rv-date").dataset.orig) upd.date = date;
+  const notes = $("#rv-notes").value;
+  if (notes !== (d.notes || "")) upd.notes = notes;
+  const origin = $("#rv-origin").value;
+  if (origin !== (d.origin || "unknown")) upd.origin = origin;
+  if (!Object.keys(upd).length) return true;
+  try { await invoke("update_files", { ids: [d.id], update: upd }); return true; }
+  catch (e) { toast(String(e), true); $("#rv-date").focus(); return false; }
+}
+
+async function rvSave() {
+  // anything typed but not yet entered in a label box counts too
+  for (const inp of $$(".rv-form input[data-kind]")) {
+    const names = inp.value.trim() ? (inp.dataset.kind === "person" ? inp.value.split(",") : [inp.value]).map((s) => s.trim()).filter(Boolean) : [];
+    for (const name of names) await call("assign_new", { fileIds: [rv.d.id], kind: inp.dataset.kind, name });
+    if (names.length) await refreshLabels();
+  }
+  if (!(await rvSaveFields())) return;
+  await call("update_files", { ids: [rv.d.id], update: { reviewed: true } });
+  const d = await invoke("file_detail", { id: rv.d.id });
+  rv.last = { labels: d.labels, notes: d.notes };
+  rvGo(1);
+}
+
+async function rvGo(step) {
+  if (step < 0 && rv.i === 0) return;
+  if (step > 0 && rv.i + 1 >= rv.ids.length) {
+    rv.i = rv.ids.length; toast("End of the queue — well done!");
+    $("#rv-body").innerHTML = `<div class="rv-empty"><h2>Done with this queue 🎉</h2><p class="muted">${num(rv.ids.length)} files. Pick another queue above.</p><button id="rv-again">Reload queue</button></div>`;
+    $("#rv-again").addEventListener("click", rvLoad);
+    return;
+  }
+  rv.i += step; rvRender();
+}
+
+async function rvCopy() {
+  if (!rv.last || !rv.d) return;
+  const have = new Set(rv.d.labels.map((l) => l.id));
+  const add = rv.last.labels.filter((l) => !have.has(l.id) && !(l.kind !== "person" && rv.d.labels.some((x) => x.kind === l.kind)));
+  for (const l of add) await call("assign", { fileIds: [rv.d.id], labelId: l.id });
+  await rvKeepEdits(rvRender);
+  if (rv.last.notes && !$("#rv-notes").value.trim()) $("#rv-notes").value = rv.last.notes;
+  toast(add.length ? `Copied ${add.map((l) => l.name).join(", ")}` : "Nothing new to copy");
+}
+
+async function rvApply() {
+  const d = rv.d; if (!d) return;
+  if (!d.labels.length) return toast("Give this photo people, a place or an event first", true);
+  const left = rv.ids.length - rv.i - 1;
+  const v = window.prompt(`Give the next how many photos (of ${num(left)} left) the same labels?\n${d.labels.map((l) => l.name).join(", ")}\n\nThey stay unreviewed, so you still see each one.`, String(Math.min(10, left)));
+  const n = Math.min(left, parseInt(v, 10) || 0); if (n <= 0) return;
+  const ids = rv.ids.slice(rv.i + 1, rv.i + 1 + n);
+  for (const l of d.labels) await call("assign", { fileIds: ids, labelId: l.id });
+  toast(`${d.labels.map((l) => l.name).join(", ")} → next ${num(n)} files`);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!$("#view-review").classList.contains("active") || !rv.d || $("#help").open) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === "ArrowRight") { e.preventDefault(); rvGo(1); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === "ArrowLeft") { e.preventDefault(); rvGo(-1); }
+  else if ((e.ctrlKey || e.metaKey) && (e.key === "d" || e.key === "D")) { e.preventDefault(); rvCopy(); }
+  else if (e.altKey && !e.ctrlKey) {
+    const target = { p: 'input[data-kind="person"]', l: 'input[data-kind="place"]', e: 'input[data-kind="event"]', d: "#rv-date", n: "#rv-notes" }[e.code.replace("Key", "").toLowerCase()];
+    if (target) { e.preventDefault(); $(target, $("#rv-body"))?.focus(); }
+  }
+});
+
+// =====================================================================
+// HISTORY (provenance)
+// =====================================================================
+$("#hist-show").addEventListener("click", async () => {
+  const h = await call("history", { limit: 200 });
+  const describe = (x) => {
+    let d = {}; try { d = JSON.parse(x.details || "{}"); } catch {}
+    if (x.action === "scan") return `${num(d.report?.seen)} files seen, ${num(d.report?.new_or_changed)} new/changed, ${num(d.report?.missing)} missing`;
+    if (x.action === "compress") return `${num(d.replaced)} replaced, ${num(d.kept)} kept, ${bytes(d.bytes_before)} → ${bytes(d.bytes_after)} · ${esc(d.photos || "")}`;
+    if (/trash|restore/.test(x.action)) return `${num(d.moved)} files, ${bytes(d.bytes)}`;
+    return esc(x.details || "");
+  };
+  $("#history").innerHTML = `<table class="table"><tr><th>When</th><th>What</th><th>Folder</th><th></th></tr>${h.map((x) => `<tr><td>${fmtDate(x.at)}</td><td>${esc(x.action)}</td><td class="small muted">${esc(x.root || "")}</td><td class="small">${describe(x)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`}</table>`;
+});
 
 // =====================================================================
 (async function init() {

@@ -70,6 +70,7 @@ struct Processed {
     kind: Kind,
     ext: String,
     hash: Option<String>,
+    sha256: Option<String>,
     phash: Option<i64>,
     meta: MediaMeta,
     thumb: Option<String>,
@@ -90,12 +91,17 @@ pub fn scan_root(
 ) -> Result<ScanReport> {
     let root = cat.root_path(root_id)?;
     let mut report = ScanReport::default();
-    let scan_id = now();
+    let started = now();
+    let scan_id = cat.log(
+        "scan-start",
+        Some(root_id),
+        &serde_json::json!({ "path": root.to_string_lossy(), "app": env!("CARGO_PKG_VERSION") }),
+    )?;
 
     // ---- 1. walk ----
     let mut existing: HashMap<String, (i64, i64, bool)> = HashMap::new(); // rel -> (size, mtime, has_thumb)
     {
-        let mut st = cat.conn.prepare("SELECT rel_path, size, mtime, thumb IS NOT NULL OR kind NOT IN ('image','raw','video') OR error IS NOT NULL OR size=0 FROM files WHERE root_id=?1 AND status<>'trashed'")?;
+        let mut st = cat.conn.prepare("SELECT rel_path, size, mtime, sha256 IS NOT NULL AND (thumb IS NOT NULL OR kind NOT IN ('image','raw','video') OR error IS NOT NULL OR size=0) FROM files WHERE root_id=?1 AND status<>'trashed'")?;
         let rows = st.query_map([root_id], |r| {
             Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
         })?;
@@ -116,6 +122,7 @@ pub fn scan_root(
             !(e.file_type().is_dir()
                 && (n == TRASH_DIR
                     || n == ORIGINALS_DIR
+                    || n == crate::library::BACKUPS_DIR
                     || n == ".git"
                     || n == "$RECYCLE.BIN"
                     || n == "System Volume Information"))
@@ -255,6 +262,16 @@ pub fn scan_root(
         )? as u64;
         cat.conn.execute("UPDATE files SET status='active' WHERE root_id=?1 AND status='missing' AND seen_scan=?2", params![root_id, scan_id])?;
     }
+    cat.conn.execute(
+        "UPDATE history SET action='scan', details=?1 WHERE id=?2",
+        params![
+            serde_json::to_string(&serde_json::json!({
+                "path": root.to_string_lossy(), "app": env!("CARGO_PKG_VERSION"), "started": started, "finished": now(),
+                "report": &report
+            }))?,
+            scan_id
+        ],
+    )?;
     progress(Progress {
         job: "scan".into(),
         phase: "done".into(),
@@ -273,6 +290,7 @@ fn process(p: Pending, opts: &ScanOptions, thumbs_dir: &Path) -> Processed {
         kind,
         ext,
         hash: None,
+        sha256: None,
         phash: None,
         meta: MediaMeta::default(),
         thumb: None,
@@ -308,19 +326,13 @@ fn process_inner(out: &mut Processed, opts: &ScanOptions, thumbs_dir: &Path) -> 
     } else {
         None
     };
-    let hash = match &bytes {
-        Some(b) => blake3::hash(b).to_hex().to_string(),
-        None => {
-            let mut h = blake3::Hasher::new();
-            if h.update_mmap(&out.p.abs).is_err() {
-                h = blake3::Hasher::new();
-                let mut f = std::fs::File::open(&out.p.abs)?;
-                std::io::copy(&mut f, &mut h)?;
-            }
-            h.finalize().to_hex().to_string()
-        }
+    let hashes = match &bytes {
+        Some(b) => crate::hashing::hash_bytes(b),
+        None => crate::hashing::hash_file(&out.p.abs)?,
     };
-    out.hash = Some(hash.clone());
+    let hash = hashes.blake3.clone();
+    out.hash = Some(hashes.blake3);
+    out.sha256 = Some(hashes.sha256);
 
     match out.kind {
         Kind::Image | Kind::Raw => {
@@ -399,10 +411,23 @@ fn write_file(
     pr: &Processed,
 ) -> Result<u64> {
     let m = &pr.meta;
+    let origin = if pr.kind.is_media() {
+        Some(meta::detect_origin(&pr.p.name, m))
+    } else {
+        None
+    };
+    // A scanner writes the date of the scan, not of the photo.
+    let taken_src = if origin == Some("scanner") && m.taken_src == Some("exif") {
+        Some("scan")
+    } else {
+        m.taken_src
+    };
     tx.execute(
         "INSERT INTO files(root_id, rel_path, dir, file_name, ext, kind, size, mtime, hash, phash, width, height, duration,
-                           taken_at, taken_src, lat, lon, camera, orientation, thumb, error, scanned_at, seen_scan, notes)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?22,?23)
+                           taken_at, taken_src, lat, lon, camera, orientation, thumb, error, scanned_at, seen_scan, notes,
+                           sha256, origin, make, model, lens, software, iso, exposure, fnumber, focal, alt, vcodec, fps, acodec, first_scan)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,
+                 ?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?23)
          ON CONFLICT(root_id, rel_path) DO UPDATE SET
             dir=excluded.dir, file_name=excluded.file_name, ext=excluded.ext, kind=excluded.kind, size=excluded.size,
             mtime=excluded.mtime, hash=excluded.hash, phash=excluded.phash, width=excluded.width, height=excluded.height,
@@ -414,11 +439,20 @@ fn write_file(
             orientation=excluded.orientation, thumb=COALESCE(excluded.thumb, files.thumb), error=excluded.error,
             scanned_at=excluded.scanned_at, seen_scan=excluded.seen_scan,
             status=CASE WHEN files.status='missing' THEN 'active' ELSE files.status END,
-            notes=COALESCE(files.notes, excluded.notes)",
-        params![
+            notes=COALESCE(files.notes, excluded.notes),
+            sha256=excluded.sha256,
+            origin=CASE WHEN files.origin_src='manual' THEN files.origin ELSE excluded.origin END,
+            make=excluded.make, model=excluded.model, lens=excluded.lens, software=excluded.software, iso=excluded.iso,
+            exposure=excluded.exposure, fnumber=excluded.fnumber, focal=excluded.focal,
+            alt=CASE WHEN files.gps_src='manual' THEN files.alt ELSE excluded.alt END,
+            vcodec=excluded.vcodec, fps=excluded.fps, acodec=excluded.acodec,
+            first_scan=COALESCE(files.first_scan, excluded.first_scan)",
+        rusqlite::params![
             root_id, pr.p.rel, pr.p.dir, pr.p.name, pr.ext, pr.kind.as_str(), pr.p.size, pr.p.mtime, pr.hash, pr.phash,
-            m.width, m.height, m.duration, m.taken_at, m.taken_src, m.lat, m.lon, m.camera, m.orientation, pr.thumb,
-            pr.error, scan_id, m.description
+            m.width, m.height, m.duration, m.taken_at, taken_src, m.lat, m.lon, m.camera, m.orientation, pr.thumb,
+            pr.error, now(), scan_id, m.description,
+            pr.sha256, origin, m.make, m.model, m.lens, m.software, m.iso, m.exposure, m.fnumber, m.focal, m.alt,
+            m.vcodec, m.fps, m.acodec
         ],
     )?;
     if m.people.is_empty() {

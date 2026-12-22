@@ -12,7 +12,7 @@
 //! * every file is processed at most once (no repeated quality loss);
 //! * the replaced original is moved to `.organizer-originals/` (same path)
 //!   until you choose to delete those, or deleted right away if you prefer;
-//! * labels, notes and ratings follow the file even when its extension
+//! * labels and notes follow the file even when its extension
 //!   changes (photo.png → photo.jpg, clip.avi → clip.mp4);
 //! * the file keeps its original modification time.
 
@@ -99,6 +99,8 @@ enum Done {
         rel: String,
         size: i64,
         hash: String,
+        sha256: String,
+        params: String,
     },
     /// Not worth it (or not compressible): left untouched.
     Kept,
@@ -184,6 +186,32 @@ fn install(
     Ok(fin)
 }
 
+/// What was done to a file, kept in the catalog for the record.
+fn photo_params(o: &CompressOptions) -> String {
+    let size = if o.max_dimension > 0 {
+        format!(", max {} px", o.max_dimension)
+    } else {
+        String::new()
+    };
+    format!(
+        "JPEG quality {}{size}, EXIF and colour profile kept (Drive Organizer {})",
+        o.jpeg_quality,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+fn video_params(o: &CompressOptions) -> String {
+    let size = if o.video_max_short_side > 0 {
+        format!(", max {}p", o.video_max_short_side)
+    } else {
+        String::new()
+    };
+    format!(
+        "H.265 (x265 CRF {}, preset medium){size}, AAC 128k (Drive Organizer {})",
+        o.video_crf,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 fn compress_photo(j: &Job, o: &CompressOptions) -> Result<Done> {
     let src = j.root.join(&j.rel);
     if !o.compress_photos || j.kind != "image" || !JPEGABLE.contains(&j.ext.as_str()) {
@@ -222,12 +250,14 @@ fn compress_photo(j: &Job, o: &CompressOptions) -> Result<Done> {
     image::load_from_memory(&data).context("compressed photo does not decode")?;
     let tmp = tmp_path(&src, "jpg");
     std::fs::write(&tmp, &data)?;
-    let hash = blake3::hash(&data).to_hex().to_string();
+    let h = crate::hashing::hash_bytes(&data);
     match install(&j.root, &src, &tmp, "jpg", o.keep_originals, j.mtime) {
         Ok(fin) => Ok(Done::Replaced {
             rel: rel_of(&j.root, &fin),
             size: data.len() as i64,
-            hash,
+            hash: h.blake3,
+            sha256: h.sha256,
+            params: photo_params(o),
         }),
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -316,16 +346,14 @@ fn compress_video(j: &Job, o: &CompressOptions) -> Result<Done> {
             ));
         }
     }
-    let hash = {
-        let mut h = blake3::Hasher::new();
-        h.update_mmap(&tmp)?;
-        h.finalize().to_hex().to_string()
-    };
+    let h = crate::hashing::hash_file(&tmp)?;
     match install(&j.root, &src, &tmp, "mp4", o.keep_originals, j.mtime) {
         Ok(fin) => Ok(Done::Replaced {
             rel: rel_of(&j.root, &fin),
             size: new_size,
-            hash,
+            hash: h.blake3,
+            sha256: h.sha256,
+            params: video_params(o),
         }),
         Err(e) => cleanup(e),
     }
@@ -442,18 +470,35 @@ impl Catalog {
             current: None,
             message: None,
         });
+        self.log(
+            "compress",
+            None,
+            &serde_json::json!({
+                "options": o, "photos": photo_params(o), "videos": video_params(o),
+                "processed": rep.processed, "replaced": rep.replaced, "kept": rep.kept,
+                "bytes_before": rep.bytes_before, "bytes_after": rep.bytes_after,
+                "errors": rep.errors.len(), "cancelled": rep.cancelled
+            }),
+        )?;
         Ok(rep)
     }
 
     fn record_compression(&self, rep: &mut CompressReport, j: &Job, r: Result<Done>) -> Result<()> {
         match r {
-            Ok(Done::Replaced { rel, size, hash }) => {
+            Ok(Done::Replaced {
+                rel,
+                size,
+                hash,
+                sha256,
+                params: how,
+            }) => {
                 let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
                 let ext = crate::kind::extension_of(&name);
                 self.conn.execute(
-                    "UPDATE files SET rel_path=?1, file_name=?2, ext=?3, size=?4, orig_hash=COALESCE(orig_hash, hash), hash=?5,
-                            orig_size=COALESCE(orig_size, ?6), compressed_at=?7 WHERE id=?8",
-                    params![rel, name, ext, size, hash, j.size, now(), j.id],
+                    "UPDATE files SET orig_name=COALESCE(orig_name, file_name), rel_path=?1, file_name=?2, ext=?3, size=?4,
+                            orig_hash=COALESCE(orig_hash, hash), hash=?5, orig_sha256=COALESCE(orig_sha256, sha256), sha256=?6,
+                            orig_size=COALESCE(orig_size, ?7), compressed_at=?8, compress_params=?9 WHERE id=?10",
+                    params![rel, name, ext, size, hash, sha256, j.size, now(), how, j.id],
                 )?;
                 rep.processed += 1;
                 rep.replaced += 1;
@@ -606,6 +651,29 @@ mod tests {
         // the label followed the renamed file
         let found = cat.search("person:vovo", 0, 10).unwrap();
         assert_eq!(found.items[0].rel_path, "Fotos/scan.jpg");
+        // provenance: original name / checksum, how it was compressed
+        let d = cat.file(found.items[0].id).unwrap();
+        assert_eq!(d.orig_name.as_deref(), Some("scan.png"));
+        assert!(d
+            .compress_params
+            .as_deref()
+            .unwrap()
+            .starts_with("JPEG quality 82"));
+        assert_eq!(
+            d.sha256.as_deref().unwrap(),
+            crate::hashing::hash_file(&lib.join("Fotos/scan.jpg"))
+                .unwrap()
+                .sha256
+        );
+        assert!(d.orig_sha256.is_some() && d.orig_sha256 != d.sha256);
+        assert!(d.first_seen.is_some() && d.edited_at.is_some()); // labelled by hand above
+        let acts: Vec<String> = cat
+            .history(10)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.action)
+            .collect();
+        assert_eq!(acts, ["compress", "scan"]);
         // second run: nothing left to do; rescan: nothing changed
         assert_eq!(
             cat.compress(&CompressOptions::default(), &CancelFlag::new(), &none)
@@ -668,19 +736,98 @@ mod tests {
             })
             .unwrap();
         assert_eq!((who.as_str(), age), ("Vovó", 70));
+        let (name, sha, prec): (String, String, String) = l
+            .query_row("SELECT original_name, original_sha256, date_precision FROM files WHERE path='Fotos/scan.jpg'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(
+            (name.as_str(), sha.len(), prec.as_str()),
+            ("scan.png", 64, "unknown")
+        ); // only the file time is known
         drop(l);
+        let sum = std::fs::read_to_string(lib.join("library.sqlite.sha256")).unwrap();
+        assert!(sum.starts_with(
+            &crate::hashing::hash_file(&lib.join("library.sqlite"))
+                .unwrap()
+                .sha256
+        ));
+        assert_eq!(
+            std::fs::read_dir(lib.join(crate::library::BACKUPS_DIR))
+                .unwrap()
+                .count(),
+            1
+        );
+        // partial dates and review state
+        let id = found.items[0].id;
+        let upd = |u: crate::FileUpdate| cat.update_file(id, &u);
+        upd(crate::FileUpdate {
+            date: Some("1980s".into()),
+            reviewed: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(upd(crate::FileUpdate {
+            date: Some("someday".into()),
+            ..Default::default()
+        })
+        .is_err());
+        assert_eq!(
+            cat.search("is:approx is:reviewed year:1985", 0, 10)
+                .unwrap()
+                .total,
+            1
+        );
+        assert_eq!(
+            cat.file(id).unwrap().summary.date_prec.as_deref(),
+            Some("decade")
+        );
+        upd(crate::FileUpdate {
+            origin: Some("scanner".into()),
+            reviewed: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            cat.search("origin:scan is:unreviewed", 0, 10)
+                .unwrap()
+                .total,
+            1
+        );
+        assert!(upd(crate::FileUpdate {
+            origin: Some("fax".into()),
+            ..Default::default()
+        })
+        .is_err());
         // locations set by hand: on the map, kept by rescans, searchable
         let scan_id = cat.search("person:vovo", 0, 1).unwrap().items[0].id;
-        assert_eq!(cat.set_location(&[scan_id], Some((-12.97, -38.5))).unwrap(), 1);
+        assert_eq!(
+            cat.set_location(&[scan_id], Some((-12.97, -38.5))).unwrap(),
+            1
+        );
         assert!(cat.set_location(&[scan_id], Some((95.0, 0.0))).is_err());
         let m = cat.map_points("type:media").unwrap();
         assert!(m.points.iter().any(|p| p.id == scan_id && p.m));
-        assert_eq!(cat.search("is:pinned bbox:-13.1,-38.6,-12.8,-38.3", 0, 10).unwrap().total, 1);
+        assert_eq!(
+            cat.search("is:pinned bbox:-13.1,-38.6,-12.8,-38.3", 0, 10)
+                .unwrap()
+                .total,
+            1
+        );
         // a rescan ignores library.sqlite
         let s = crate::scan::scan_root(&cat, root, &Default::default(), &CancelFlag::new(), &none)
             .unwrap();
         assert_eq!(s.new_or_changed, 0);
         assert_eq!(cat.file(scan_id).unwrap().lat, Some(-12.97));
+        // …and a forced rescan keeps what was set by hand
+        let force = crate::scan::ScanOptions {
+            force: true,
+            ..Default::default()
+        };
+        crate::scan::scan_root(&cat, root, &force, &CancelFlag::new(), &none).unwrap();
+        let d = cat.file(scan_id).unwrap();
+        assert_eq!(
+            (d.summary.date_prec.as_deref(), d.origin.as_deref(), d.lat),
+            (Some("decade"), Some("scanner"), Some(-12.97))
+        );
         // delete originals
         assert_eq!(cat.delete_originals().unwrap().files, 2);
         assert!(!lib.join(ORIGINALS_DIR).exists());

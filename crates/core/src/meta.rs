@@ -21,6 +21,128 @@ pub struct MediaMeta {
     /// People names found in metadata (Takeout sidecars from Google Photos).
     pub people: Vec<String>,
     pub description: Option<String>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub software: Option<String>,
+    pub iso: Option<u32>,
+    /// Exposure time in seconds.
+    pub exposure: Option<f64>,
+    pub fnumber: Option<f64>,
+    /// Focal length in mm.
+    pub focal: Option<f64>,
+    pub alt: Option<f64>,
+    pub vcodec: Option<String>,
+    pub fps: Option<f64>,
+    pub acodec: Option<String>,
+}
+
+/// Where a file most likely came from, from objective clues only: its name
+/// (WhatsApp, screenshots) and the camera/software recorded in it.
+pub fn detect_origin(name: &str, m: &MediaMeta) -> &'static str {
+    static WA: OnceLock<Regex> = OnceLock::new();
+    let wa = WA.get_or_init(|| {
+        Regex::new(r"(?i)^(IMG|VID|AUD|PTT|STK|DOC)-\d{8}-WA\d+|^WhatsApp (Image|Video) ").unwrap()
+    });
+    let lname = name.to_lowercase();
+    if wa.is_match(name) {
+        return "whatsapp";
+    }
+    if [
+        "screenshot",
+        "screen shot",
+        "captura de tela",
+        "captura de pantalla",
+        "bildschirmfoto",
+        "capture d",
+    ]
+    .iter()
+    .any(|k| lname.contains(k))
+    {
+        return "screenshot";
+    }
+    let make = m.make.as_deref().unwrap_or("").to_lowercase();
+    let model = m.model.as_deref().unwrap_or("").to_lowercase();
+    let sw = m.software.as_deref().unwrap_or("").to_lowercase();
+    let all = format!("{make} {model} {sw}");
+    if [
+        "scan",
+        "perfection",
+        "canoscan",
+        "scanjet",
+        "scansnap",
+        "vuescan",
+        "silverfast",
+        "plustek",
+        "opticfilm",
+        "reflecta",
+        "digitaldevice",
+    ]
+    .iter()
+    .any(|k| all.contains(k))
+    {
+        return "scanner";
+    }
+    if [
+        "photoshop",
+        "gimp",
+        "lightroom",
+        "paint.net",
+        "snapseed",
+        "pixlr",
+        "affinity",
+        "photoscape",
+        "corel",
+        "luminar",
+        "capture one",
+        "darktable",
+        "photo editor",
+    ]
+    .iter()
+    .any(|k| sw.contains(k))
+    {
+        return "edited";
+    }
+    let phone_makes = [
+        "apple",
+        "samsung",
+        "motorola",
+        "lg electronics",
+        "lge",
+        "xiaomi",
+        "redmi",
+        "poco",
+        "huawei",
+        "honor",
+        "google",
+        "oneplus",
+        "oppo",
+        "vivo",
+        "realme",
+        "htc",
+        "nokia",
+        "sony ericsson",
+        "asus",
+        "lenovo",
+        "zte",
+        "blackberry",
+        "rim",
+        "alcatel",
+        "positivo",
+        "multilaser",
+    ];
+    let phone_models = [
+        "iphone", "ipad", "xperia", "galaxy", "moto", "pixel", "redmi", "lumia", "sm-", "gt-",
+    ];
+    if phone_makes.iter().any(|k| make.starts_with(k))
+        || phone_models.iter().any(|k| model.contains(k))
+    {
+        return "phone";
+    }
+    if !make.is_empty() || !model.is_empty() {
+        return "camera";
+    }
+    "unknown"
 }
 
 impl MediaMeta {
@@ -116,6 +238,32 @@ pub fn read_exif(bytes: &[u8], m: &mut MediaMeta) {
     }
     let make = ascii(Tag::Make).unwrap_or_default();
     let model = ascii(Tag::Model).unwrap_or_default();
+    m.make = Some(make.clone()).filter(|s| !s.is_empty());
+    m.model = Some(model.clone()).filter(|s| !s.is_empty());
+    m.software = ascii(Tag::Software);
+    m.lens = ascii(Tag::LensModel);
+    let rat = |tag: Tag| -> Option<f64> {
+        let f = ex.get_field(tag, In::PRIMARY)?;
+        match &f.value {
+            Value::Rational(r) if !r.is_empty() && r[0].denom != 0 => Some(r[0].to_f64()),
+            Value::SRational(r) if !r.is_empty() && r[0].denom != 0 => Some(r[0].to_f64()),
+            _ => None,
+        }
+    };
+    m.exposure = rat(Tag::ExposureTime).filter(|v| *v > 0.0 && *v < 3600.0);
+    m.fnumber = rat(Tag::FNumber).filter(|v| *v > 0.0 && *v < 100.0);
+    m.focal = rat(Tag::FocalLength).filter(|v| *v > 0.0 && *v < 5000.0);
+    m.iso = ex
+        .get_field(Tag::PhotographicSensitivity, In::PRIMARY)
+        .and_then(|f| f.value.get_uint(0))
+        .filter(|v| *v > 0);
+    if let Some(a) = rat(Tag::GPSAltitude) {
+        let below = ex
+            .get_field(Tag::GPSAltitudeRef, In::PRIMARY)
+            .and_then(|f| f.value.get_uint(0))
+            == Some(1);
+        m.alt = Some(if below { -a } else { a });
+    }
     if !model.is_empty() {
         // "Canon Canon PowerShot A520" → "Canon PowerShot A520"
         let mk = make.split_whitespace().next().unwrap_or("");
@@ -361,6 +509,12 @@ pub fn probe_video(path: &Path, m: &mut MediaMeta) {
     if m.camera.is_none() {
         let model = tag("com.apple.quicktime.model").or_else(|| tag("model"));
         let make = tag("com.apple.quicktime.make").or_else(|| tag("make"));
+        m.make = make.map(String::from);
+        m.model = model.map(String::from);
+        m.software = tag("com.apple.quicktime.software")
+            .or_else(|| tag("encoder"))
+            .filter(|s| !s.starts_with("Lavf")) // ffmpeg itself (e.g. our own compression)
+            .map(String::from);
         m.camera = match (make, model) {
             (Some(a), Some(b)) => Some(format!("{a} {b}")),
             (None, Some(b)) => Some(b.to_string()),
@@ -368,7 +522,16 @@ pub fn probe_video(path: &Path, m: &mut MediaMeta) {
         };
     }
     if let Some(streams) = j["streams"].as_array() {
+        if let Some(a) = streams.iter().find(|s| s["codec_type"] == "audio") {
+            m.acodec = a["codec_name"].as_str().map(String::from);
+        }
         if let Some(v) = streams.iter().find(|s| s["codec_type"] == "video") {
+            m.vcodec = v["codec_name"].as_str().map(String::from);
+            m.fps = v["avg_frame_rate"].as_str().and_then(|r| {
+                let (a, b) = r.split_once('/')?;
+                let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
+                (b > 0.0 && a > 0.0).then(|| (a / b * 100.0).round() / 100.0)
+            });
             let (mut w, mut h) = (
                 v["width"].as_u64().map(|x| x as u32),
                 v["height"].as_u64().map(|x| x as u32),
@@ -430,6 +593,52 @@ pub fn date_from_name(name: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn origins() {
+        let m = |make: &str, model: &str, sw: &str| MediaMeta {
+            make: Some(make.into()).filter(|s: &String| !s.is_empty()),
+            model: Some(model.into()).filter(|s: &String| !s.is_empty()),
+            software: Some(sw.into()).filter(|s: &String| !s.is_empty()),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_origin("IMG-20150812-WA0003.jpg", &m("", "", "")),
+            "whatsapp"
+        );
+        assert_eq!(
+            detect_origin("WhatsApp Image 2021-03-01 at 10.00.00.jpeg", &m("", "", "")),
+            "whatsapp"
+        );
+        assert_eq!(
+            detect_origin("Screenshot_20200101-101010.png", &m("", "", "")),
+            "screenshot"
+        );
+        assert_eq!(
+            detect_origin("img001.jpg", &m("EPSON", "Perfection V600", "")),
+            "scanner"
+        );
+        assert_eq!(
+            detect_origin("img001.jpg", &m("", "", "VueScan 9.7")),
+            "scanner"
+        );
+        assert_eq!(
+            detect_origin("a.jpg", &m("Canon", "Canon EOS 5D", "Adobe Photoshop CS6")),
+            "edited"
+        );
+        assert_eq!(
+            detect_origin("IMG_0001.JPG", &m("Apple", "iPhone 6", "12.1")),
+            "phone"
+        );
+        assert_eq!(
+            detect_origin("DSC00001.JPG", &m("SAMSUNG", "SM-G930F", "")),
+            "phone"
+        );
+        assert_eq!(
+            detect_origin("DSC00001.JPG", &m("Canon", "PowerShot A520", "")),
+            "camera"
+        );
+        assert_eq!(detect_origin("x.jpg", &m("", "", "")), "unknown");
+    }
     fn ymd(t: i64) -> String {
         chrono::DateTime::from_timestamp(t, 0)
             .unwrap()

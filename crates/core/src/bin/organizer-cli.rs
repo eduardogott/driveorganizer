@@ -60,13 +60,16 @@ USAGE: organizer-cli [--data DIR] <command> [args]
   trash-category <key>        move a whole cleanup category to trash (e.g. system, exact_dupes)
   events [gap_hours] [min]    suggested events from time clusters
   places [cell_km] [min]      suggested places from GPS clusters
-  label <kind> <name> <query> label every result of a query (kind: person|place|event|tag)
+  label <kind> <name> <query> label every result of a query (kind: person|place|event)
   labels                      list labels
   born <person> <date>        set a birth date (1950, 1950-03 or 1950-03-21; empty clears)
   compress [query]            shrink photos/videos in place (default: all not yet compressed)
   originals                   size of replaced originals waiting in .organizer-originals
   delete-originals            delete them for good (the originals stay on Google Drive)
   library                     rewrite library.sqlite at the top of every library folder
+  show <id>                   everything known about one file (JSON)
+  date <id> <date>            set a date, possibly partial: 1985, 1985-06, 1985-06-12, 1980s
+  history                     what was done, when (scans, compressions, trash…)
 
 Data dir defaults to the app's (override with --data or ORGANIZER_DATA).";
 
@@ -220,7 +223,7 @@ fn main() -> Result<()> {
                 bail!("label <kind> <name> <query>");
             }
             let kind = LabelKind::parse(&rest[0])
-                .ok_or_else(|| anyhow::anyhow!("kind must be person, place, event or tag"))?;
+                .ok_or_else(|| anyhow::anyhow!("kind must be person, place or event"))?;
             let l = cat.ensure_label(kind, &rest[1])?;
             let n = cat.assign_query(&rest[2..].join(" "), l.id)?;
             println!("labelled {n} files as {} \"{}\"", kind.as_str(), l.name);
@@ -293,6 +296,41 @@ fn main() -> Result<()> {
         }
         "library" => {
             println!("library.sqlite: {} files", cat.write_libraries()?);
+        }
+        "show" => {
+            let id: i64 = rest
+                .first()
+                .ok_or_else(|| anyhow::anyhow!("show <id>"))?
+                .parse()?;
+            println!("{}", serde_json::to_string_pretty(&cat.file(id)?)?);
+        }
+        "date" => {
+            let (Some(id), Some(d)) = (rest.first(), rest.get(1)) else {
+                bail!("date <id> <date>")
+            };
+            cat.update_file(
+                id.parse()?,
+                &organizer_core::FileUpdate {
+                    date: Some(d.clone()),
+                    ..Default::default()
+                },
+            )?;
+            let f = cat.file(id.parse()?)?;
+            println!(
+                "{} → {}",
+                f.summary.file_name,
+                organizer_core::db::format_date(f.summary.taken_at, f.summary.date_prec.as_deref())
+            );
+        }
+        "history" => {
+            for h in cat.history(200)? {
+                println!(
+                    "{}  {:<12} {}",
+                    organizer_core::db::format_date(Some(h.at), None),
+                    h.action,
+                    h.details.unwrap_or_default()
+                );
+            }
         }
         "help" | "--help" | "-h" => println!("{HELP}"),
         other => bail!("unknown command {other}\n\n{HELP}"),

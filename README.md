@@ -11,16 +11,32 @@ keeps the untouched originals.
 * **Import** — reads EXIF, Google Takeout JSON sidecars (real dates, GPS and
   **people names** from Google Photos), video metadata and dates in file names.
 * **Clean up** — system junk, empty files, exact duplicates, visually similar
-  photos, old Photoshop/design work, tiny web graphics, cache folders, corrupt
-  files. Everything goes to a **restorable trash** first.
+  photos (worse copies — WhatsApp, no camera data, lower resolution — are
+  pre-marked, never removed by themselves), old Photoshop/design work, tiny web
+  graphics, cache folders, corrupt files. Everything goes to a **restorable
+  trash** first.
 * **Compress** — in place: photos → JPEG (EXIF, GPS, colour profile kept),
   videos → H.265 MP4. Only replaced when clearly smaller; each file at most
   once; labels follow the file when `.png` becomes `.jpg`.
-* **Organize** — **people, places, events, tags**, hierarchical
+* **Organize** — **people, places and events**, hierarchical
   (`Brasil/Bahia/Salvador`), in bulk: by folder, by search, by suggested
   events (bursts in time) and places (GPS clusters). Fix wrong camera clocks
   in bulk.
-* **Search** — `person:mom person:dad place:bahia year:2008..2012 -tag:blurry`
+* **Review** — one photo at a time, keyboard first: people (with your recent
+  names one click away), place, event, date, origin, notes, location; Enter =
+  save & next, Ctrl+D = copy the previous photo's people/place/event,
+  *Apply to next…* for a run of photos from the same day. Queues: not reviewed
+  yet, unknown date, scanned prints… or any search.
+* **Facts, not opinions** — no tags, stars or favourites: what is stored is
+  who, where, when and what happened, plus what the file itself records:
+  camera, lens, exposure (ISO, shutter, aperture, focal length), altitude,
+  video codec/fps, and the **origin** (camera, phone, WhatsApp, scanned print,
+  screenshot, edited, downloaded) detected from the file name and camera data —
+  correct it by hand if needed. Scanned prints are flagged so their EXIF date
+  (the day of the scan) isn't taken for the photo's.
+* **Approximate dates** — for old prints: `1985`, `1985-06` or `1980s`
+  (shown as `~1985`, searchable with `is:approx`).
+* **Search** — `person:mom person:dad place:bahia year:2008..2012 -event:natal*`
   (accent-insensitive: `joao` finds *João*).
 * **Map** — every photo with a location, grouped and shown by its best
   photo; your places as pins; "Show visible in Library". Photos without GPS
@@ -29,9 +45,13 @@ keeps the untouched originals.
   and need an internet connection; nothing about your photos is sent.
 * **People with birth dates** — `person:joao age:5` finds João at five;
   `age:0..2` finds any baby photo.
-* **library.sqlite** at the top of the library folder holds every file's date,
-  people (with birth dates), places, events, tags, rating and notes — a plain
-  SQLite database, readable without this app.
+* **library.sqlite** at the top of the library folder holds everything —
+  people (with birth dates), places, events, notes, dates and their precision,
+  origin, camera facts, SHA-256 checksums, the original's name/size/checksum
+  and how each file was compressed, plus a history of scans, compressions and
+  trash — a plain SQLite database, readable without this app. Next to it:
+  `library.sqlite.sha256` and a dated copy per day in `.organizer-backups`
+  (last 30 days).
 
 ## Download (Windows)
 
@@ -61,8 +81,10 @@ First start: Windows SmartScreen may warn because the app is not signed —
 5. **Organize** — biggest wins first:
    * *By folder*: old backups are already grouped (“Natal 2008”) → one click per folder.
    * *Suggested events* and *Suggested places*.
-   * *People*: select photos in the Library and type names.
-   * Searches like `is:untagged`, `-has:people`, `-has:event`, `datesrc:mtime`.
+   * *People*: select photos in the Library and type names — or go through
+     them in **Review**, one by one.
+   * Searches like `is:untagged`, `-has:people`, `-has:event`, `datesrc:mtime`,
+     `origin:scanner`, `is:unreviewed`.
    * Wrong camera clock? Select those photos (e.g. `camera:"DSC-W1" year:2003`)
      → *Fix dates* → `+1y`, `-3h`, `+1y2d`.
 
@@ -92,6 +114,9 @@ organizer-cli scan "D:\Takeout"
 organizer-cli cleanup
 organizer-cli compress year:2005
 organizer-cli search "person:joao year:2010"
+organizer-cli show 123            # everything known about file 123
+organizer-cli date 123 1980s      # partial dates: 1985, 1985-06, 1980s
+organizer-cli history             # scans, compressions, trash…
 ```
 
 The catalog lives in `%APPDATA%\com.driveorganizer.app` (`--data DIR` or
@@ -106,12 +131,18 @@ Python's `sqlite3`, DBeaver, etc.
 
 | Table / view | Contents |
 |---|---|
-| `files` | `path` (relative to this folder), `kind`, `size`, `blake3`, `original_size` / `original_blake3` (compressed files: the original kept on Drive), `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_source`, `lat`, `lon`, `location_source` (camera/manual), `camera`, `width`, `height`, `duration`, `rating`, `favorite`, `notes` |
-| `labels` | `kind` (person/place/event/tag), `name`, `full_name` (`Brasil/Bahia/Salvador`), `parent_id`, `birth_date`, `lat`, `lon`, `start_at`, `end_at`, `notes` |
+| `files` | `path` (relative to this folder), `kind`, `size`, `sha256`, `blake3`; for compressed files `original_name`, `original_size`, `original_sha256`, `original_blake3` (the original kept on Drive) and `compression` (how); `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_precision` (exact/day/month/year/decade/unknown), `date_text` (`1985`, `1980s`…), `date_source`; `origin`, `origin_source` (detected/manual); `lat`, `lon`, `altitude`, `location_source` (camera/manual); `camera`, `make`, `model`, `lens`, `software`, `iso`, `exposure_s`, `f_number`, `focal_mm`; `width`, `height`, `duration`, `video_codec`, `fps`, `audio_codec`; `notes`; `added_at`, `reviewed_at`, `edited_at` |
+| `labels` | `kind` (person/place/event), `name`, `full_name` (`Brasil/Bahia/Salvador`), `parent_id`, `birth_date`, `lat`, `lon`, `start_at`, `end_at`, `notes` |
 | `file_labels` | `file_id`, `label_id` |
-| `photos` (view) | `files` plus `people`, `places`, `events`, `tags` as text |
+| `history` | `at`, `action` (scan/compress/trash/restore/empty-trash), `details` (JSON: counts, settings, app version) |
+| `photos` (view) | `files` plus `people`, `places`, `events` as text |
 | `people_in_photos` (view) | one row per person per file, with `age` |
-| `info` | format version, generation time |
+| `info` | format version, generation time, counts, last scan |
+
+`library.sqlite.sha256` (`sha256sum -c` format) holds the file's checksum, and
+`.organizer-backups/library-YYYY-MM-DD.sqlite` keeps the last 30 days. With
+per-file SHA-256 and original names recorded, the folder is ready to be
+mirrored to cloud storage (e.g. S3) later and verified there.
 
 ```sql
 -- every photo of Vovó when she was over 80
@@ -127,13 +158,16 @@ SELECT path FROM photos WHERE people LIKE '%João%' AND people LIKE '%Maria%';
 | `person:mom` `person:"Tia Ana"` | person (several terms = all of them in the photo) |
 | `person:mom\|dad` | either |
 | `person:joao age:5` `age:3..6` `age:>=80` | age of the person in the photo (needs a birth date: `1950`, `1950-03` or `1950-03-21`); without `person:` = anyone pictured |
-| `place:bahia` `event:"Natal 2008"` `tag:praia*` | labels; parents include children; `*` prefix; `person:*` any |
-| `-tag:blurry` | exclude |
+| `place:bahia` `event:"Natal 2008"` `event:natal*` | labels; parents include children; `*` prefix; `person:*` any |
+| `-event:natal*` | exclude |
 | `year:2008` `year:2005..2009` `date:2009-12-24..2010-01-02` `before:2000` `after:2015-06` `month:dez` | dates |
 | `type:photo\|video\|raw\|design` `ext:mov` `camera:canon` | file properties |
-| `has:gps\|date\|people\|place\|event\|tag\|notes` `no:people` | presence / absence |
-| `is:fav` `is:dup` `is:untagged` `is:portrait` `is:trashed` `is:uncompressed` | states |
-| `rating:>=4` `size:>20mb` `width:>3000` | comparisons |
+| `origin:camera\|phone\|whatsapp\|scanner\|screenshot\|edited\|download\|unknown` | where the file came from |
+| `iso:>=800` `f:1.8` `f:2..4` `focal:50` `lens:"50mm"` `codec:hevc` | recorded camera settings |
+| `has:gps\|date\|people\|place\|event\|notes\|exif\|lens` `no:people` | presence / absence |
+| `is:dup` `is:untagged` `is:portrait` `is:trashed` `is:uncompressed` | states |
+| `is:unreviewed` `is:reviewed` `is:approx` `is:edited` `is:scan` | review state, approximate date, changed by you, scanned print |
+| `size:>20mb` `width:>3000` | comparisons |
 | `bbox:south,west,north,east` `is:pinned` `-has:gps` | inside a map rectangle / location set by you / no location |
 | `near:-12.97,-38.50,5` | within 5 km |
 | `path:"Fotos antigas"` `name:IMG_*` `datesrc:mtime` | folder, file name, date source |
@@ -161,6 +195,5 @@ ui/               the interface (plain HTML/CSS/JS, no build step)
 
 ## Roadmap ideas
 
-* On-device **face detection + clustering** (ONNX models) to suggest people.
-* **Semantic search** with CLIP embeddings (“birthday cake”, “praia ao pôr do sol”).
-* Map view and offline reverse geocoding for place names.
+* Offline reverse geocoding for place names.
+* Mirror the library to cloud storage (S3) with checksum verification.

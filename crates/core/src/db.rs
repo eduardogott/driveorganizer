@@ -5,7 +5,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -36,14 +36,34 @@ CREATE TABLE IF NOT EXISTS files (
     camera      TEXT,
     orientation INTEGER,
     status      TEXT NOT NULL DEFAULT 'active',
-    rating      INTEGER NOT NULL DEFAULT 0,
-    favorite    INTEGER NOT NULL DEFAULT 0,
     notes       TEXT,
     thumb       TEXT,
     orig_hash   TEXT,
     orig_size   INTEGER,
     compressed_at INTEGER,
     gps_src     TEXT,        -- 'manual' once the location was set (or removed) by hand
+    sha256      TEXT,
+    orig_sha256 TEXT,        -- SHA-256 before compression (= the copy on Google Drive)
+    origin      TEXT,        -- camera | phone | whatsapp | scanner | screenshot | edited | unknown
+    origin_src  TEXT,        -- NULL = detected, 'manual' = set by hand
+    date_prec   TEXT,        -- NULL = as recorded; day | month | year | decade (set by hand)
+    make        TEXT,
+    model       TEXT,
+    lens        TEXT,
+    software    TEXT,
+    iso         INTEGER,
+    exposure    REAL,        -- seconds
+    fnumber     REAL,
+    focal       REAL,        -- mm
+    alt         REAL,        -- GPS altitude, m
+    vcodec      TEXT,
+    fps         REAL,
+    acodec      TEXT,
+    orig_name   TEXT,        -- file name before compression renamed it
+    compress_params TEXT,    -- how it was compressed, e.g. "jpeg q82 max 3840px"
+    first_scan  INTEGER,     -- history.id of the scan that first saw it
+    reviewed_at INTEGER,     -- marked done in Review
+    edited_at   INTEGER,     -- last change made by hand
     error       TEXT,
     scanned_at  INTEGER NOT NULL,
     seen_scan   INTEGER NOT NULL DEFAULT 0,
@@ -78,6 +98,15 @@ CREATE TABLE IF NOT EXISTS file_labels (
     PRIMARY KEY (file_id, label_id)
 );
 CREATE INDEX IF NOT EXISTS file_labels_label ON file_labels(label_id);
+
+-- What was done, when: scans, compressions, trash… (provenance)
+CREATE TABLE IF NOT EXISTS history (
+    id       INTEGER PRIMARY KEY,
+    at       INTEGER NOT NULL,
+    action   TEXT NOT NULL,
+    root_id  INTEGER,
+    details  TEXT
+);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -133,6 +162,81 @@ pub fn age_at(birth: &str, taken: i64) -> Option<i64> {
         age -= 1;
     }
     Some(age)
+}
+
+/// A date that may be only partly known. Returns (naive unix seconds at the
+/// middle of the period, precision): "1985" → 1 July 1985, year; "1985-06" →
+/// 15 June, month; "1985-06-12" → noon, day; "1985-06-12 14:30" → exact (None);
+/// "1980s" → 1 Jan 1985, decade.
+pub fn parse_partial_date(s: &str) -> Option<(i64, Option<&'static str>)> {
+    let s = s
+        .trim()
+        .trim_start_matches(['~', 'c'])
+        .trim_start_matches('.')
+        .trim();
+    let at = |y: i32, m: u32, d: u32, h: u32, mi: u32| -> Option<i64> {
+        Some(
+            chrono::NaiveDate::from_ymd_opt(y, m, d)?
+                .and_hms_opt(h, mi, 0)?
+                .and_utc()
+                .timestamp(),
+        )
+    };
+    let ok_year = |y: i32| (1826..=2100).contains(&y);
+    if let Some(dec) = s.strip_suffix("s").or_else(|| s.strip_suffix("'s")) {
+        let y: i32 = dec.parse().ok()?;
+        if y % 10 != 0 || !ok_year(y) {
+            return None;
+        }
+        return Some((at(y + 5, 1, 1, 12, 0)?, Some("decade")));
+    }
+    let (date, time) = match s.split_once([' ', 'T']) {
+        Some((d, t)) => (d, Some(t.trim())),
+        None => (s, None),
+    };
+    let p: Vec<&str> = date.split(['-', '/', '.']).collect();
+    let y: i32 = p.first()?.parse().ok()?;
+    if !ok_year(y) {
+        return None;
+    }
+    match (p.len(), time) {
+        (1, None) => Some((at(y, 7, 1, 12, 0)?, Some("year"))),
+        (2, None) => Some((at(y, p[1].parse().ok()?, 15, 12, 0)?, Some("month"))),
+        (3, None) => Some((
+            at(y, p[1].parse().ok()?, p[2].parse().ok()?, 12, 0)?,
+            Some("day"),
+        )),
+        (3, Some(t)) => {
+            let (h, mi) = t.split_once(':')?;
+            Some((
+                at(
+                    y,
+                    p[1].parse().ok()?,
+                    p[2].parse().ok()?,
+                    h.parse().ok()?,
+                    mi.get(..2).unwrap_or(mi).parse().ok()?,
+                )?,
+                None,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// "2011-01-01 10:00", or "~1985-06", "~1985", "1980s" for partial dates.
+/// `at` is UTC-encoded naive time, so it is formatted in UTC.
+pub fn format_date(at: Option<i64>, prec: Option<&str>) -> String {
+    let Some(d) = at.and_then(|t| chrono::DateTime::from_timestamp(t, 0)) else {
+        return "no date".into();
+    };
+    use chrono::Datelike;
+    match prec {
+        Some("decade") => format!("{}s", d.year() / 10 * 10),
+        Some("year") => format!("~{}", d.format("%Y")),
+        Some("month") => format!("~{}", d.format("%Y-%m")),
+        Some("day") => d.format("%Y-%m-%d").to_string(),
+        _ => d.format("%Y-%m-%d %H:%M").to_string(),
+    }
 }
 
 pub fn now() -> i64 {
@@ -200,6 +304,38 @@ impl Catalog {
             if version < 4 {
                 // v4: locations set by hand on the map
                 conn.execute_batch("ALTER TABLE files ADD COLUMN gps_src TEXT;")?;
+            }
+            if version < 5 {
+                // v5: tags, ratings and favourites removed (the archive keeps
+                // facts only); automatic facts, provenance and review state added.
+                conn.execute_batch(
+                    "DELETE FROM labels WHERE kind='tag';
+                     ALTER TABLE files DROP COLUMN rating;
+                     ALTER TABLE files DROP COLUMN favorite;
+                     ALTER TABLE files ADD COLUMN sha256 TEXT;
+                     ALTER TABLE files ADD COLUMN orig_sha256 TEXT;
+                     ALTER TABLE files ADD COLUMN origin TEXT;
+                     ALTER TABLE files ADD COLUMN origin_src TEXT;
+                     ALTER TABLE files ADD COLUMN date_prec TEXT;
+                     ALTER TABLE files ADD COLUMN make TEXT;
+                     ALTER TABLE files ADD COLUMN model TEXT;
+                     ALTER TABLE files ADD COLUMN lens TEXT;
+                     ALTER TABLE files ADD COLUMN software TEXT;
+                     ALTER TABLE files ADD COLUMN iso INTEGER;
+                     ALTER TABLE files ADD COLUMN exposure REAL;
+                     ALTER TABLE files ADD COLUMN fnumber REAL;
+                     ALTER TABLE files ADD COLUMN focal REAL;
+                     ALTER TABLE files ADD COLUMN alt REAL;
+                     ALTER TABLE files ADD COLUMN vcodec TEXT;
+                     ALTER TABLE files ADD COLUMN fps REAL;
+                     ALTER TABLE files ADD COLUMN acodec TEXT;
+                     ALTER TABLE files ADD COLUMN orig_name TEXT;
+                     ALTER TABLE files ADD COLUMN compress_params TEXT;
+                     ALTER TABLE files ADD COLUMN first_scan INTEGER;
+                     ALTER TABLE files ADD COLUMN reviewed_at INTEGER;
+                     ALTER TABLE files ADD COLUMN edited_at INTEGER;
+                     CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, root_id INTEGER, details TEXT);",
+                )?;
             }
         }
         if version < SCHEMA_VERSION {
@@ -284,7 +420,7 @@ impl Catalog {
 
     // ---------- files ----------
 
-    pub const SUMMARY_COLS: &'static str = "f.id, f.root_id, f.rel_path, r.path, f.file_name, f.kind, f.size, f.width, f.height, f.duration, f.taken_at, f.thumb, f.status, f.rating, f.favorite";
+    pub const SUMMARY_COLS: &'static str = "f.id, f.root_id, f.rel_path, r.path, f.file_name, f.kind, f.size, f.width, f.height, f.duration, f.taken_at, f.thumb, f.status, f.date_prec";
 
     pub fn summary_from_row(&self, r: &Row) -> rusqlite::Result<FileSummary> {
         let root: String = r.get(3)?;
@@ -304,8 +440,7 @@ impl Catalog {
             taken_at: r.get(10)?,
             thumb: thumb.map(|t| self.thumbs_dir.join(t).to_string_lossy().to_string()),
             status: r.get(12)?,
-            rating: r.get(13)?,
-            favorite: r.get::<_, i64>(14)? != 0,
+            date_prec: r.get(13)?,
         })
     }
 
@@ -326,27 +461,48 @@ impl Catalog {
 
     pub fn file(&self, id: i64) -> Result<FileDetail> {
         let sql = format!(
-            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error, f.gps_src
+            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error, f.gps_src, f.sha256, f.origin, f.origin_src, f.make, f.model, f.lens, f.software, f.iso, f.exposure, f.fnumber, f.focal, f.alt, f.vcodec, f.fps, f.acodec, f.orig_name, f.compress_params, (SELECT at FROM history WHERE id=f.first_scan), f.reviewed_at, f.edited_at, f.orig_sha256
              FROM files f JOIN roots r ON r.id=f.root_id WHERE f.id=?1",
             Self::SUMMARY_COLS
         );
         let mut d = self.conn.query_row(&sql, [id], |r| {
             Ok(FileDetail {
                 summary: self.summary_from_row(r)?,
-                ext: r.get(15)?,
-                mtime: r.get(16)?,
-                hash: r.get(17)?,
-                phash: r.get(18)?,
-                taken_src: r.get(19)?,
-                lat: r.get(20)?,
-                lon: r.get(21)?,
-                camera: r.get(22)?,
-                orientation: r.get(23)?,
-                notes: r.get(24)?,
-                orig_size: r.get(25)?,
-                compressed_at: r.get(26)?,
-                error: r.get(27)?,
-                gps_src: r.get(28)?,
+                ext: r.get(14)?,
+                mtime: r.get(15)?,
+                hash: r.get(16)?,
+                phash: r.get(17)?,
+                taken_src: r.get(18)?,
+                lat: r.get(19)?,
+                lon: r.get(20)?,
+                camera: r.get(21)?,
+                orientation: r.get(22)?,
+                notes: r.get(23)?,
+                orig_size: r.get(24)?,
+                compressed_at: r.get(25)?,
+                error: r.get(26)?,
+                gps_src: r.get(27)?,
+                sha256: r.get(28)?,
+                origin: r.get(29)?,
+                origin_src: r.get(30)?,
+                make: r.get(31)?,
+                model: r.get(32)?,
+                lens: r.get(33)?,
+                software: r.get(34)?,
+                iso: r.get(35)?,
+                exposure: r.get(36)?,
+                fnumber: r.get(37)?,
+                focal: r.get(38)?,
+                alt: r.get(39)?,
+                vcodec: r.get(40)?,
+                fps: r.get(41)?,
+                acodec: r.get(42)?,
+                orig_name: r.get(43)?,
+                compress_params: r.get(44)?,
+                first_seen: r.get(45)?,
+                reviewed_at: r.get(46)?,
+                edited_at: r.get(47)?,
+                orig_sha256: r.get(48)?,
                 labels: vec![],
                 duplicates: vec![],
             })
@@ -358,33 +514,92 @@ impl Catalog {
         Ok(d)
     }
 
+    /// Record that files were changed by hand (and when).
+    pub fn touch(&self, ids: &[i64]) -> Result<()> {
+        let t = now();
+        let mut st = self
+            .conn
+            .prepare_cached("UPDATE files SET edited_at=?1 WHERE id=?2")?;
+        for id in ids {
+            st.execute(params![t, id])?;
+        }
+        Ok(())
+    }
+
+    /// Most recent history entries first.
+    pub fn history(&self, limit: i64) -> Result<Vec<HistoryEntry>> {
+        let mut st = self.conn.prepare(
+            "SELECT h.id, h.at, h.action, r.path, h.details FROM history h LEFT JOIN roots r ON r.id=h.root_id
+             WHERE h.action<>'scan-start' ORDER BY h.id DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit], |r| {
+            Ok(HistoryEntry {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                action: r.get(2)?,
+                root: r.get(3)?,
+                details: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Append to the history (provenance) log. Returns the entry id.
+    pub fn log(
+        &self,
+        action: &str,
+        root_id: Option<i64>,
+        details: &impl serde::Serialize,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO history(at, action, root_id, details) VALUES (?1, ?2, ?3, ?4)",
+            params![now(), action, root_id, serde_json::to_string(details)?],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     pub fn update_file(&self, id: i64, u: &FileUpdate) -> Result<()> {
-        if let Some(r) = u.rating {
-            self.conn.execute(
-                "UPDATE files SET rating=?1 WHERE id=?2",
-                params![r.clamp(0, 5), id],
-            )?;
-        }
-        if let Some(f) = u.favorite {
-            self.conn.execute(
-                "UPDATE files SET favorite=?1 WHERE id=?2",
-                params![f as i64, id],
-            )?;
-        }
         if let Some(n) = &u.notes {
             let n = if n.trim().is_empty() {
                 None
             } else {
-                Some(n.as_str())
+                Some(n.trim())
             };
             self.conn
                 .execute("UPDATE files SET notes=?1 WHERE id=?2", params![n, id])?;
         }
         if let Some(t) = u.taken_at {
             self.conn.execute(
-                "UPDATE files SET taken_at=?1, taken_src='manual' WHERE id=?2",
+                "UPDATE files SET taken_at=?1, taken_src='manual', date_prec=NULL WHERE id=?2",
                 params![t, id],
             )?;
+        }
+        if let Some(text) = &u.date {
+            let Some((t, prec)) = parse_partial_date(text) else {
+                anyhow::bail!("date \"{text}\" not understood — use 1985, 1985-06, 1985-06-12, 1985-06-12 14:30 or 1980s");
+            };
+            self.conn.execute(
+                "UPDATE files SET taken_at=?1, taken_src='manual', date_prec=?2 WHERE id=?3",
+                params![t, prec, id],
+            )?;
+        }
+        if let Some(o) = &u.origin {
+            if !ORIGINS.contains(&o.as_str()) {
+                anyhow::bail!("unknown origin \"{o}\"");
+            }
+            self.conn.execute(
+                "UPDATE files SET origin=?1, origin_src='manual' WHERE id=?2",
+                params![o, id],
+            )?;
+        }
+        if let Some(r) = u.reviewed {
+            self.conn.execute(
+                "UPDATE files SET reviewed_at=CASE WHEN ?1 THEN COALESCE(reviewed_at, ?2) END WHERE id=?3",
+                params![r, now(), id],
+            )?;
+        }
+        if u.notes.is_some() || u.taken_at.is_some() || u.date.is_some() || u.origin.is_some() {
+            self.touch(&[id])?;
         }
         Ok(())
     }
@@ -401,6 +616,7 @@ impl Catalog {
             }
         }
         tx.commit()?;
+        self.touch(ids)?;
         Ok(n)
     }
 
@@ -495,4 +711,25 @@ pub struct FolderInfo {
     pub last_taken: Option<i64>,
     pub labelled: i64,
     pub cover: Option<String>,
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+    #[test]
+    fn partial_dates() {
+        let p = |s: &str| parse_partial_date(s).map(|(t, prec)| format_date(Some(t), prec));
+        assert_eq!(p("1985").as_deref(), Some("~1985"));
+        assert_eq!(p("1985-06").as_deref(), Some("~1985-06"));
+        assert_eq!(p("1985/6/3").as_deref(), Some("1985-06-03"));
+        assert_eq!(p("1985-06-12 14:30").as_deref(), Some("1985-06-12 14:30"));
+        assert_eq!(p("1980s").as_deref(), Some("1980s"));
+        assert_eq!(p("~1985").as_deref(), Some("~1985"));
+        for bad in ["1985s", "85", "1985-13", "1985-02-30", "", "soon", "2200"] {
+            assert!(parse_partial_date(bad).is_none(), "{bad}");
+        }
+        // the middle of the period, so age searches are right on average
+        let (t, _) = parse_partial_date("1985").unwrap();
+        assert_eq!(format_date(Some(t), None), "1985-07-01 12:00");
+    }
 }

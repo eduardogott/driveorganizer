@@ -436,8 +436,24 @@ fn map_points(state: State<AppState>, query: String) -> Res<organizer_core::map:
 
 /// `lat`/`lon` both null removes the location.
 #[tauri::command]
-fn set_location(state: State<AppState>, ids: Vec<i64>, lat: Option<f64>, lon: Option<f64>) -> Res<usize> {
+fn set_location(
+    state: State<AppState>,
+    ids: Vec<i64>,
+    lat: Option<f64>,
+    lon: Option<f64>,
+) -> Res<usize> {
     with_cat!(state, |c| c.set_location(&ids, lat.zip(lon)))
+}
+
+#[tauri::command]
+fn recent_labels(state: State<AppState>, kind: String, limit: i64) -> Res<Vec<Label>> {
+    let k = LabelKind::parse(&kind).ok_or_else(|| format!("unknown kind {kind}"))?;
+    with_cat!(state, |c| c.recent_labels(k, limit))
+}
+
+#[tauri::command]
+fn history(state: State<AppState>, limit: i64) -> Res<Vec<organizer_core::HistoryEntry>> {
+    with_cat!(state, |c| c.history(limit))
 }
 
 #[tauri::command]
@@ -521,6 +537,8 @@ pub fn run() {
             trash_category,
             exact_dupes,
             similar_groups,
+            recent_labels,
+            history,
             trash,
             restore,
             empty_trash,
