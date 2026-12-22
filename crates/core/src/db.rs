@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS files (
     gps_src     TEXT,        -- 'manual' once the location was set (or removed) by hand
     sha256      TEXT,
     orig_sha256 TEXT,        -- SHA-256 before compression (= the copy on Google Drive)
-    origin      TEXT,        -- camera | phone | whatsapp | scanner | screenshot | edited | unknown
+    origin      TEXT,        -- camera | phone | whatsapp | scanner | screenshot | edited | download | unknown
     origin_src  TEXT,        -- NULL = detected, 'manual' = set by hand
     date_prec   TEXT,        -- NULL = as recorded; day | month | year | decade (set by hand)
     make        TEXT,
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS files (
     fps         REAL,
     acodec      TEXT,
     orig_name   TEXT,        -- file name before compression renamed it
-    compress_params TEXT,    -- how it was compressed, e.g. "jpeg q82 max 3840px"
+    compress_params TEXT,    -- how it was compressed, e.g. "JPEG quality 82, max 3840 px, …"
     first_scan  INTEGER,     -- history.id of the scan that first saw it
     reviewed_at INTEGER,     -- marked done in Review
     edited_at   INTEGER,     -- last change made by hand
