@@ -81,11 +81,18 @@ async function askDate(t, prec) {
 }
 function dur(s) { if (!s) return ""; s = Math.round(s); const m = Math.floor(s / 60); return `${m}:${String(s % 60).padStart(2, "0")}`; }
 function num(n) { return Number(n || 0).toLocaleString(); }
-function toast(msg, isErr = false) {
+// `action`: optional { label, fn } shown as a button (e.g. Undo).
+function toast(msg, isErr = false, action = null) {
   const d = document.createElement("div");
   d.textContent = msg; if (isErr) d.className = "err";
+  if (action) {
+    const b = document.createElement("button");
+    b.className = "small"; b.textContent = action.label;
+    b.onclick = () => { d.remove(); action.fn(); };
+    d.append(" ", b);
+  }
   $("#toast").appendChild(d);
-  setTimeout(() => d.remove(), isErr ? 8000 : 3500);
+  setTimeout(() => d.remove(), action ? 12000 : isErr ? 8000 : 3500);
 }
 async function call(cmd, args) {
   try { return await invoke(cmd, args); }
@@ -558,6 +565,8 @@ T.event.listen("job-finished", ({ payload }) => {
     toast(`Scan ${r.cancelled ? "cancelled" : "finished"}: ${num(r.new_or_changed)} new/changed, ${num(r.unchanged)} unchanged, ${num(r.missing)} missing${r.people_imported ? `, ${num(r.people_imported)} people tags imported` : ""}${r.errors ? `, ${num(r.errors)} errors` : ""}`);
     refreshLabels(); refreshNavStats();
     if ($("#view-import").classList.contains("active")) views.import();
+    if (goneChecking || $("#cleanup-gone").classList.contains("active")) { goneChecking = false; loadGone(); }
+    else if (r.missing) toast(`${num(r.missing)} files are no longer on disk`, false, { label: "Review", fn: () => { show("cleanup"); $('#cleanup-tabs button[data-tab="gone"]').click(); } });
     runSearch();
   } else if (payload.job === "refile" || payload.job === "refile-undo") {
     const r = payload.result, undo = payload.job === "refile-undo";
@@ -577,7 +586,33 @@ T.event.listen("job-finished", ({ payload }) => {
 // =====================================================================
 // CLEANUP
 // =====================================================================
-const cleanupShow = tabs("cleanup-tabs", "cleanup", (t) => ({ junk: loadJunk, dupes: loadDupes, similar: loadSimilar, trash: loadTrash })[t]());
+const cleanupShow = tabs("cleanup-tabs", "cleanup", (t) => ({ junk: loadJunk, dupes: loadDupes, similar: loadSimilar, trash: loadTrash, gone: loadGone })[t]());
+
+// ---------- deleted from disk (outside the app) ----------
+let goneChecking = false;
+async function loadGone() {
+  const g = await call("gone_counts");
+  const n = g.missing + g.deleted;
+  $("#gone-forget").disabled = !n;
+  $("#gone-forget").textContent = n ? `Forget ${num(n)} files` : "Forget them";
+  $("#gone-info").textContent = n
+    ? `${num(g.missing)} deleted outside the app${g.deleted ? ` · ${num(g.deleted)} from emptied trash` : ""}${g.with_labels ? ` · ${num(g.with_labels)} had labels or notes` : ""}`
+    : goneChecking ? "" : "Nothing to forget.";
+  const r = await call("search", { query: "is:missing sort:path", offset: 0, limit: 500 });
+  $("#gone-grid").innerHTML = r.items.map((f) => tileHTML(f, "", null).replace(/<\/div>$/, `<span class="cap">${esc(f.rel_path)}</span></div>`)).join("");
+}
+$("#gone-check").addEventListener("click", async () => {
+  goneChecking = true; $("#gone-info").textContent = "Checking…";
+  await call("start_scan", { rootId: null, options: { thumbnails: true, perceptual: true, force: false } });
+});
+$("#gone-forget").addEventListener("click", async () => {
+  const g = await call("gone_counts");
+  const n = g.missing + g.deleted;
+  if (!(await confirmBox(`Remove ${num(n)} files that are no longer on disk from the catalog?${g.with_labels ? `\n\n${num(g.with_labels)} of them had labels or notes: where an identical copy still exists, they are moved to it; otherwise they are lost.` : ""}\n\nNothing on disk or on Google Drive is touched.`))) return;
+  const r = await call("forget_gone");
+  toast(`Forgot ${num(r.forgotten)} files${r.carried_over ? ` · labels kept on ${num(r.carried_over)} moved/renamed ${r.carried_over === 1 ? "copy" : "copies"}` : ""}`);
+  goneChecking = false; loadGone(); refreshNavStats(); lib.items = [];
+});
 views.cleanup = cleanupShow;
 
 let junkKey = null;
@@ -1112,6 +1147,7 @@ async function rvRender() {
         <button class="primary" id="rv-save" title="Enter">Save &amp; next ⏎</button>
         <button id="rv-skip" title="Ctrl+→">Skip</button>
         <button class="ghost" id="rv-back" title="Ctrl+←"${rv.i ? "" : " disabled"}>Back</button>
+        <button class="danger" id="rv-del" title="Ctrl+Delete — moves it to the trash (restorable)">🗑 Delete</button>
       </div>
       <div class="rv-actions">
         <button class="ghost small" id="rv-copy" title="Ctrl+D"${last ? "" : " disabled"}>Copy previous${lastText ? `: ${esc(lastText.length > 40 ? lastText.slice(0, 40) + "…" : lastText)}` : ""}</button>
@@ -1146,6 +1182,7 @@ function wireReview(body, d) {
   $("#rv-save").addEventListener("click", () => rvSave());
   $("#rv-skip").addEventListener("click", () => rvGo(1));
   $("#rv-back").addEventListener("click", () => rvGo(-1));
+  $("#rv-del").addEventListener("click", rvDelete);
   $("#rv-copy").addEventListener("click", rvCopy);
   $("#rv-apply").addEventListener("click", rvApply);
   $("#rv-pick").addEventListener("click", async () => { await rvSaveFields(); startPick([d.id], "review", d.thumb ? [d.thumb] : []); rv.loadedFor = $("#rv-q").value.trim(); });
@@ -1200,6 +1237,22 @@ async function rvGo(step) {
   rv.i += step; rvRender();
 }
 
+// Junk while reviewing: to the trash (restorable), straight on to the next one.
+async function rvDelete() {
+  const d = rv.d; if (!d) return;
+  const r = await call("trash", { ids: [d.id] });
+  if (!r.moved) return toast(r.errors[0] || "Could not move it to the trash", true);
+  const at = rv.i;
+  rv.ids.splice(at, 1); rv.d = null;
+  refreshNavStats(); lib.items = [];
+  toast(`${d.file_name} moved to the trash`, false, { label: "Undo", fn: async () => {
+    await call("restore", { ids: [d.id] });
+    rv.ids.splice(at, 0, d.id); rv.i = at; refreshNavStats(); rvRender();
+  } });
+  if (!rv.ids.length || rv.i >= rv.ids.length) { rv.i = rv.ids.length - 1; return rvGo(1); }
+  rvRender();
+}
+
 async function rvCopy() {
   if (!rv.last || !rv.d) return;
   const have = new Set(rv.d.labels.map((l) => l.id));
@@ -1226,6 +1279,7 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "ArrowRight") { e.preventDefault(); rvGo(1); }
   else if ((e.ctrlKey || e.metaKey) && e.key === "ArrowLeft") { e.preventDefault(); rvGo(-1); }
   else if ((e.ctrlKey || e.metaKey) && (e.key === "d" || e.key === "D")) { e.preventDefault(); rvCopy(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === "Delete") { e.preventDefault(); rvDelete(); }
   else if (e.altKey && !e.ctrlKey) {
     const target = { p: 'input[data-kind="person"]', l: 'input[data-kind="place"]', e: 'input[data-kind="event"]', d: "#rv-date", n: "#rv-notes" }[e.code.replace("Key", "").toLowerCase()];
     if (target) { e.preventDefault(); $(target, $("#rv-body"))?.focus(); }
@@ -1282,6 +1336,7 @@ $("#hist-show").addEventListener("click", async () => {
     if (x.action === "scan") return `${num(d.report?.seen)} files seen, ${num(d.report?.new_or_changed)} new/changed, ${num(d.report?.missing)} missing`;
     if (x.action === "compress") return `${num(d.replaced)} replaced, ${num(d.kept)} kept, ${bytes(d.bytes_before)} → ${bytes(d.bytes_after)} · ${esc(d.photos || "")}`;
     if (/trash|restore/.test(x.action)) return `${num(d.moved)} files, ${bytes(d.bytes)}`;
+    if (x.action === "forget-gone") return `${num(d.forgotten)} files no longer on disk removed from the catalog${d.carried_over ? `, labels kept on ${num(d.carried_over)} moved/renamed copies` : ""}`;
     if (/^refile/.test(x.action)) return `${num(d.moved)} files moved${d.folders_removed ? `, ${num(d.folders_removed)} empty folders removed` : ""}${d.errors ? `, ${num(Array.isArray(d.errors) ? d.errors.length : d.errors)} problems` : ""}`;
     return esc(x.details || "");
   };

@@ -41,6 +41,10 @@ keeps the untouched originals.
   (documents, design work). Preview first; labels follow the files; each
   file's old path (= its place on Google Drive) is kept and searchable with
   `was:`; re-running only moves what changed; the last re-file can be undone.
+* **Deleting** — junk spotted while reviewing: *Delete* (Ctrl+Delete) moves it
+  to the trash and goes to the next photo, with Undo. Files deleted (or moved)
+  in Explorer: *Clean up → Deleted from disk → Check for deleted files*, then
+  *Forget* — labels of a file that was only moved/renamed carry over to it.
 * **Approximate dates** — for old prints: `1985`, `1985-06` or `1980s`
   (shown as `~1985`, searchable with `is:approx`).
 * **Search** — `person:mom person:dad place:bahia year:2008..2012 -event:natal*`
@@ -131,6 +135,7 @@ organizer-cli date 123 1980s      # partial dates: 1985, 1985-06, 1980s
 organizer-cli history             # scans, compressions, trash…
 organizer-cli refile-plan         # where re-filing would move files
 organizer-cli refile              # …do it   (undo-refile puts it back)
+organizer-cli forget-gone         # drop files deleted outside the app (after a scan)
 ```
 
 The catalog lives in `%APPDATA%\com.driveorganizer.app` (`--data DIR` or

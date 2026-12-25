@@ -2,7 +2,7 @@
 //! Quick operations share one catalog connection; long jobs (scan, export)
 //! run on a worker thread with their own connection and stream progress events.
 
-use organizer_core::cleanup::{CleanupCategory, DupGroup, TrashReport};
+use organizer_core::cleanup::{CleanupCategory, DupGroup, ForgetReport, GoneCounts, TrashReport};
 use organizer_core::cluster::{EventSuggestion, PlaceSuggestion};
 use organizer_core::compress::{CompressOptions, OriginalsInfo};
 use organizer_core::db::FolderInfo;
@@ -326,6 +326,16 @@ fn empty_trash(state: State<AppState>) -> Res<TrashReport> {
     with_cat!(state, |c| c.empty_trash())
 }
 
+#[tauri::command]
+fn gone_counts(state: State<AppState>) -> Res<GoneCounts> {
+    with_cat!(state, |c| c.gone_counts())
+}
+
+#[tauri::command]
+fn forget_gone(state: State<AppState>) -> Res<ForgetReport> {
+    with_cat!(state, |c| c.forget_gone())
+}
+
 // ---------------- suggestions ----------------
 
 #[tauri::command]
@@ -571,6 +581,8 @@ pub fn run() {
             exact_dupes,
             similar_groups,
             recent_labels,
+            gone_counts,
+            forget_gone,
             refile_plan,
             start_refile,
             undo_refile,

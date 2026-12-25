@@ -353,6 +353,91 @@ impl Catalog {
         Ok(rep)
     }
 
+    /// Files the catalog still lists but that are gone from disk: deleted
+    /// outside the app (`missing`, found by a scan) and emptied from the trash
+    /// (`deleted`).
+    pub fn gone_counts(&self) -> Result<GoneCounts> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FILTER (WHERE status='missing'), COALESCE(SUM(size) FILTER (WHERE status='missing'),0),
+                    COUNT(*) FILTER (WHERE status='deleted'),
+                    COUNT(*) FILTER (WHERE status IN ('missing','deleted') AND (id IN (SELECT file_id FROM file_labels) OR notes IS NOT NULL))
+             FROM files",
+            [],
+            |r| Ok(GoneCounts { missing: r.get(0)?, missing_size: r.get(1)?, deleted: r.get(2)?, with_labels: r.get(3)? }),
+        )?)
+    }
+
+    /// Remove files that are gone from disk from the catalog for good. If an
+    /// identical copy (same content) still exists, its people/places/events,
+    /// notes, hand-set date, location and origin are carried over to it first —
+    /// that is what happens to a file moved or renamed in Explorer.
+    pub fn forget_gone(&self) -> Result<ForgetReport> {
+        let mut rep = ForgetReport::default();
+        let gone: Vec<(i64, Option<String>, Option<String>)> = {
+            let mut st = self.conn.prepare(
+                "SELECT id, hash, thumb FROM files WHERE status IN ('missing','deleted')",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, hash, _) in &gone {
+            let copy: Option<i64> = match hash {
+                Some(h) => tx
+                    .query_row("SELECT id FROM files WHERE hash=?1 AND status='active' ORDER BY id LIMIT 1", [h], |r| r.get(0))
+                    .ok(),
+                None => None,
+            };
+            if let Some(to) = copy {
+                let labels = tx.execute(
+                    "INSERT OR IGNORE INTO file_labels(file_id, label_id, source) SELECT ?2, label_id, source FROM file_labels WHERE file_id=?1",
+                    params![id, to],
+                )?;
+                let fields = tx.execute(
+                    "UPDATE files SET
+                        notes = COALESCE(files.notes, o.notes),
+                        taken_at = CASE WHEN o.taken_src='manual' AND COALESCE(files.taken_src,'')<>'manual' THEN o.taken_at ELSE files.taken_at END,
+                        date_prec = CASE WHEN o.taken_src='manual' AND COALESCE(files.taken_src,'')<>'manual' THEN o.date_prec ELSE files.date_prec END,
+                        taken_src = CASE WHEN o.taken_src='manual' AND COALESCE(files.taken_src,'')<>'manual' THEN 'manual' ELSE files.taken_src END,
+                        lat = CASE WHEN o.gps_src='manual' AND COALESCE(files.gps_src,'')<>'manual' THEN o.lat ELSE files.lat END,
+                        lon = CASE WHEN o.gps_src='manual' AND COALESCE(files.gps_src,'')<>'manual' THEN o.lon ELSE files.lon END,
+                        gps_src = CASE WHEN o.gps_src='manual' THEN 'manual' ELSE files.gps_src END,
+                        origin = CASE WHEN o.origin_src='manual' AND COALESCE(files.origin_src,'')<>'manual' THEN o.origin ELSE files.origin END,
+                        origin_src = CASE WHEN o.origin_src='manual' THEN 'manual' ELSE files.origin_src END,
+                        reviewed_at = COALESCE(files.reviewed_at, o.reviewed_at),
+                        edited_at = NULLIF(MAX(COALESCE(files.edited_at,0), COALESCE(o.edited_at,0)), 0),
+                        orig_path = COALESCE(files.orig_path, o.orig_path)
+                     FROM (SELECT * FROM files WHERE id=?1) AS o
+                     WHERE files.id=?2 AND (o.notes IS NOT NULL OR o.taken_src='manual' OR o.gps_src='manual' OR o.origin_src='manual' OR o.reviewed_at IS NOT NULL)",
+                    params![id, to],
+                )?;
+                if labels + fields > 0 {
+                    rep.carried_over += 1;
+                }
+            }
+            tx.execute("DELETE FROM files WHERE id=?1", [id])?;
+            rep.forgotten += 1;
+        }
+        tx.commit()?;
+        // thumbnails nobody uses any more
+        for (_, _, thumb) in &gone {
+            if let Some(t) = thumb {
+                let used: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM files WHERE thumb=?1)",
+                    [t],
+                    |r| r.get(0),
+                )?;
+                if !used && std::fs::remove_file(self.thumbs_dir.join(t)).is_ok() {
+                    rep.thumbnails_removed += 1;
+                }
+            }
+        }
+        if rep.forgotten > 0 {
+            self.log("forget-gone", None, &rep)?;
+        }
+        Ok(rep)
+    }
+
     /// Permanently delete trashed files from disk. Rows stay as `deleted`.
     pub fn empty_trash(&self) -> Result<TrashReport> {
         let mut rep = TrashReport::default();
@@ -420,8 +505,105 @@ fn remove_empty_dirs(p: &Path) -> bool {
 }
 
 #[derive(Debug, Default, Serialize)]
+pub struct GoneCounts {
+    /// Deleted outside the app (a scan noticed).
+    pub missing: i64,
+    pub missing_size: i64,
+    /// Deleted with "Empty trash".
+    pub deleted: i64,
+    /// Of those, how many had labels or notes.
+    pub with_labels: i64,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ForgetReport {
+    pub forgotten: u64,
+    /// Labels/notes moved to an identical copy that still exists.
+    pub carried_over: u64,
+    pub thumbnails_removed: u64,
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct TrashReport {
     pub moved: u64,
     pub bytes: i64,
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use crate::job::CancelFlag;
+    use crate::model::LabelKind;
+    use crate::Catalog;
+
+    #[test]
+    fn forgets_gone_files_and_keeps_labels_of_moved_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("lib");
+        std::fs::create_dir_all(lib.join("a")).unwrap();
+        let png = |seed: u8, path: &std::path::Path| {
+            image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8 ^ seed, y as u8, seed]))
+                .save(path)
+                .unwrap();
+        };
+        png(1, &lib.join("a/moved.png"));
+        png(2, &lib.join("a/deleted.png"));
+        png(3, &lib.join("a/trashed.png"));
+        let cat = Catalog::open_dir(&dir.path().join("data")).unwrap();
+        let root = cat.add_root(&lib).unwrap();
+        let none = |_p: crate::job::Progress| {};
+        let scan = || {
+            crate::scan::scan_root(&cat, root, &Default::default(), &CancelFlag::new(), &none)
+                .unwrap()
+        };
+        scan();
+        let id = |name: &str| cat.search(&format!("name:{name}"), 0, 1).unwrap().items[0].id;
+        let ana = cat.ensure_label(LabelKind::Person, "Ana").unwrap();
+        cat.assign(&[id("moved"), id("deleted")], ana.id, "manual")
+            .unwrap();
+        cat.update_file(
+            id("moved"),
+            &crate::FileUpdate {
+                notes: Some("praia".into()),
+                date: Some("1985".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        cat.trash(&[id("trashed")]).unwrap();
+        cat.empty_trash().unwrap();
+        // outside the app: one renamed/moved in Explorer, one deleted
+        std::fs::create_dir_all(lib.join("b")).unwrap();
+        std::fs::rename(lib.join("a/moved.png"), lib.join("b/renamed.png")).unwrap();
+        std::fs::remove_file(lib.join("a/deleted.png")).unwrap();
+        let s = scan();
+        assert_eq!((s.missing, s.new_or_changed), (2, 1));
+        let g = cat.gone_counts().unwrap();
+        assert_eq!((g.missing, g.deleted, g.with_labels), (2, 1, 2));
+        assert_eq!(cat.search("is:missing", 0, 10).unwrap().total, 2);
+
+        let r = cat.forget_gone().unwrap();
+        assert_eq!((r.forgotten, r.carried_over), (3, 1));
+        assert_eq!(
+            cat.gone_counts().unwrap().missing + cat.gone_counts().unwrap().deleted,
+            0
+        );
+        // the moved file kept its person, notes and hand-set date
+        let d = cat.file(id("renamed")).unwrap();
+        assert_eq!(
+            d.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+            ["Ana"]
+        );
+        assert_eq!(
+            (
+                d.notes.as_deref(),
+                d.summary.date_prec.as_deref(),
+                d.taken_src.as_deref()
+            ),
+            (Some("praia"), Some("year"), Some("manual"))
+        );
+        // the label itself survives (now on one photo)
+        assert_eq!(cat.search("person:ana", 0, 10).unwrap().total, 1);
+        assert_eq!(cat.history(1).unwrap()[0].action, "forget-gone");
+    }
 }

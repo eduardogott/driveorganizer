@@ -73,6 +73,7 @@ USAGE: organizer-cli [--data DIR] <command> [args]
   refile-plan                 show where re-filing would move files (changes nothing)
   refile                      move files into Year/Month (Event) folders, Other files/…
   undo-refile                 put back everything the last re-file moved
+  forget-gone                 remove files deleted from disk (scan first) from the catalog
 
 Data dir defaults to the app's (override with --data or ORGANIZER_DATA).";
 
@@ -362,6 +363,16 @@ fn main() -> Result<()> {
         }
         "undo-refile" => {
             let r = cat.undo_refile(&cancel, &progress)?;
+            println!("{r:#?}");
+            cat.write_libraries()?;
+        }
+        "forget-gone" => {
+            let g = cat.gone_counts()?;
+            println!(
+                "{} deleted outside the app, {} from emptied trash, {} with labels/notes",
+                g.missing, g.deleted, g.with_labels
+            );
+            let r = cat.forget_gone()?;
             println!("{r:#?}");
             cat.write_libraries()?;
         }

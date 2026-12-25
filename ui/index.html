@@ -138,6 +138,7 @@
         <button data-tab="dupes">Exact duplicates</button>
         <button data-tab="similar">Similar photos</button>
         <button data-tab="trash">Trash</button>
+        <button data-tab="gone">Deleted from disk</button>
       </div>
       <div id="cleanup-junk" class="tab active"><div id="junk-cards" class="cards"></div><div id="junk-review"></div></div>
       <div id="cleanup-dupes" class="tab"><div class="row"><button id="dupes-trash-all" class="danger">Trash every extra copy</button><span class="muted small">Keeps the best copy of each group (labelled / best-dated / shortest path).</span></div><div id="dupes-list"></div></div>
@@ -148,6 +149,13 @@
       <div id="cleanup-trash" class="tab">
         <div class="row"><button id="trash-restore">Restore selected</button><button id="trash-empty" class="danger">Empty trash (delete permanently)</button></div>
         <div id="trash-grid" class="grid"></div>
+      </div>
+      <div id="cleanup-gone" class="tab">
+        <p class="muted">Files you deleted (or moved) outside this app — in Explorer, another program — stay in the catalog, hidden, until you forget them here.
+          <b>Check for deleted files</b> looks at every folder (a quick scan: only changed files are read). <b>Forget</b> then removes them from the catalog for good.
+          If a file was only moved or renamed, its people, places, events, notes and hand-set date are carried over to the copy that still exists.</p>
+        <div class="row"><button id="gone-check" class="primary">Check for deleted files</button><button id="gone-forget" class="danger" disabled>Forget them</button><span id="gone-info" class="muted"></span></div>
+        <div id="gone-grid" class="grid"></div>
       </div>
     </section>
 
@@ -269,7 +277,7 @@
       <tr><td><code>praia natal</code></td><td>free words match path, notes, camera and any label (accents ignored)</td></tr>
     </table>
     <h3>Keyboard</h3>
-    <p class="small">Enter/double-click: open viewer · ←/→ in viewer · Delete trash · Ctrl/⌘-A select all · Esc close / clear<br>Review: Enter save &amp; next · Ctrl+→ skip · Ctrl+← back · Ctrl+D copy previous · Alt+P/L/E/D/N jump to people/place/event/date/notes</p>
+    <p class="small">Enter/double-click: open viewer · ←/→ in viewer · Delete trash · Ctrl/⌘-A select all · Esc close / clear<br>Review: Enter save &amp; next · Ctrl+→ skip · Ctrl+← back · Ctrl+D copy previous · Ctrl+Delete trash · Alt+P/L/E/D/N jump to people/place/event/date/notes</p>
     <form method="dialog"><button>Close</button></form>
   </dialog>
 
