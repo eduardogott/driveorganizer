@@ -13,7 +13,8 @@
 //! near:-12.97,-38.50,10             within 10 km of a coordinate
 //! bbox:south,west,north,east        inside a map rectangle; is:pinned = location set by hand
 //! path:"Fotos antigas" sort:-size   folder text, ordering
-//! praia natal                       free text: path, notes, label names, camera
+//! was:"Natal 2008"                  folder before re-filing
+//! praia natal                       free text: path (now and before re-filing), notes, label names, camera
 //! ```
 
 use crate::fold::fold;
@@ -405,10 +406,10 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
             None => {
                 for v in &t.values {
                     let like = format!("%{}%", like_escape(&fold(v)));
-                    for _ in 0..4 {
+                    for _ in 0..5 {
                         params.push(Value::Text(like.clone()));
                     }
-                    ors.push("(fold(f.rel_path) LIKE ? ESCAPE '\\' OR fold(f.notes) LIKE ? ESCAPE '\\' OR fold(f.camera) LIKE ? ESCAPE '\\'
+                    ors.push("(fold(f.rel_path) LIKE ? ESCAPE '\\' OR fold(f.orig_path) LIKE ? ESCAPE '\\' OR fold(f.notes) LIKE ? ESCAPE '\\' OR fold(f.camera) LIKE ? ESCAPE '\\'
                               OR f.id IN (SELECT fl.file_id FROM file_labels fl JOIN labels l ON l.id=fl.label_id WHERE l.name_fold LIKE ? ESCAPE '\\'))".into());
                 }
             }
@@ -475,6 +476,13 @@ pub fn compile(q: &str) -> Result<(Compiled, Status)> {
                 for v in &t.values {
                     params.push(Value::Text(format!("%{}%", like_escape(&fold(v)))));
                     ors.push("fold(f.rel_path) LIKE ? ESCAPE '\\'".into());
+                }
+            }
+            Some("was" | "from-path" | "oldpath") => {
+                // the folder a file was in before re-filing (or still is)
+                for v in &t.values {
+                    params.push(Value::Text(format!("%{}%", like_escape(&fold(v)))));
+                    ors.push("fold(COALESCE(f.orig_path, f.rel_path)) LIKE ? ESCAPE '\\'".into());
                 }
             }
             Some("name" | "file" | "filename") => {

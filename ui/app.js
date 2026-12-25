@@ -66,6 +66,7 @@ function provenanceHTML(d) {
     rows.push(["Original", `${d.orig_name && d.orig_name !== d.file_name ? `${esc(d.orig_name)} · ` : ""}${bytes(d.orig_size)} (still on Google Drive)`]);
     if (d.compress_params) rows.push(["Compressed", `${fmtDate(d.compressed_at)} · ${esc(d.compress_params)}`]);
   }
+  if (d.orig_path && d.orig_path !== d.rel_path) rows.push(["Was in", esc(d.orig_path)]);
   if (d.first_seen) rows.push(["Added", fmtDate(d.first_seen)]);
   if (d.edited_at) rows.push(["Edited", fmtDate(d.edited_at)]);
   if (d.reviewed_at) rows.push(["Reviewed", fmtDate(d.reviewed_at)]);
@@ -558,6 +559,11 @@ T.event.listen("job-finished", ({ payload }) => {
     refreshLabels(); refreshNavStats();
     if ($("#view-import").classList.contains("active")) views.import();
     runSearch();
+  } else if (payload.job === "refile" || payload.job === "refile-undo") {
+    const r = payload.result, undo = payload.job === "refile-undo";
+    toast(`${undo ? "Undo" : "Re-file"} ${r.cancelled ? "cancelled" : "finished"}: ${num(r.moved)} files moved${r.folders_removed ? `, ${num(r.folders_removed)} empty folders removed` : ""}${r.errors.length ? `, ${r.errors.length} problems` : ""}`, r.errors.length > 0);
+    $("#rf-out").innerHTML = r.errors.length ? `<details open><summary>${r.errors.length} files could not be moved (left where they were)</summary><pre class="small">${esc(r.errors.join("\n"))}</pre></details>` : "";
+    lib.items = []; refreshNavStats(); loadRefile(true);
   } else if (payload.job === "compress") {
     const r = payload.result;
     $("#compress-report").innerHTML = `<div class="card"><div class="title">Compression ${r.cancelled ? "cancelled" : "finished"}</div>
@@ -675,7 +681,7 @@ $("#trash-empty").addEventListener("click", async () => {
 // =====================================================================
 // ORGANIZE
 // =====================================================================
-const orgShow = tabs("org-tabs", "org", (t) => ({ folders: loadFolders, events: loadEvents, places: loadPlaces, labels: loadLabels })[t]());
+const orgShow = tabs("org-tabs", "org", (t) => ({ folders: loadFolders, events: loadEvents, places: loadPlaces, labels: loadLabels, refile: loadRefile })[t]());
 views.organize = orgShow;
 
 let folderData = [];
@@ -1227,6 +1233,46 @@ document.addEventListener("keydown", (e) => {
 });
 
 // =====================================================================
+// RE-FILE
+// =====================================================================
+async function loadRefile(keepOut = false) {
+  const p = await call("refile_plan");
+  const last = p.last;
+  const undo = $("#rf-undo");
+  undo.classList.toggle("hidden", !last);
+  if (last) undo.textContent = `Undo the last re-file (${fmtDate(last[1])}, ${num(last[2])} files)`;
+  $("#rf-go").disabled = !p.moving;
+  $("#rf-go").textContent = p.moving ? `Re-file ${num(p.moving)} files` : "Everything is in place";
+  const warn = p.unlabelled_folders.length ? `<div class="warnbox"><b>${num(p.unlabelled_folders.length)} folders with a name that seems to mean something have photos without an event.</b>
+      Their names will only survive as the old path (searchable with <code>was:</code>). To keep them as folders, label them as events first in <a href="#" id="rf-byfolder">By folder</a> (choose “Event”).
+      <details><summary class="small">Show them</summary><table class="table small">${p.unlabelled_folders.slice(0, 300).map(([d, n]) => `<tr><td>${esc(d)}</td><td>${num(n)} photos</td></tr>`).join("")}</table></details></div>` : "";
+  const out = keepOut ? $("#rf-out").innerHTML : "";
+  $("#rf-out").innerHTML = out + `
+    <div class="cards">
+      <div class="card"><div class="title">${num(p.moving)}</div><div class="muted small">files to move${p.renamed ? ` (${num(p.renamed)} get “(2)” because the name is taken)` : ""}</div></div>
+      <div class="card"><div class="title">${num(p.unchanged)}</div><div class="muted small">already in place</div></div>
+      <div class="card"><div class="title">${num(p.unknown_date)}</div><div class="muted small">photos/videos without a date → <code>Unknown date</code>. <a href="#" id="rf-review">Date them in Review</a>, then re-file again.</div></div>
+      <div class="card"><div class="title">${num(p.without_event)}</div><div class="muted small">dated photos without an event → month folders</div></div>
+    </div>${warn}
+    <div class="grid2">
+      <div><h3>New folders</h3><table class="table small">${p.folders.slice(0, 2000).map(([d, n]) => `<tr><td>${esc(d.replaceAll("/", "\\"))}\\</td><td>${num(n)}</td></tr>`).join("")}</table></div>
+      <div><h3>Moves${p.moving > p.sample.length ? ` (first ${num(p.sample.length)})` : ""}</h3><table class="table small">${p.sample.map((m) => `<tr><td class="muted">${esc(m.from)}</td><td>→ ${esc(m.to)}</td></tr>`).join("") || `<tr><td class="muted">Nothing to move.</td></tr>`}</table></div>
+    </div>`;
+  $("#rf-byfolder")?.addEventListener("click", (e) => { e.preventDefault(); $('#org-tabs button[data-tab="folders"]').click(); });
+  $("#rf-review")?.addEventListener("click", (e) => { e.preventDefault(); $("#rv-q").value = "type:media datesrc:mtime sort:path"; rv.loadedFor = null; show("review"); });
+}
+$("#rf-plan").addEventListener("click", () => loadRefile());
+$("#rf-go").addEventListener("click", async () => {
+  const n = $("#rf-go").textContent.replace(/\D+/g, "");
+  if (!(await confirmBox(`Move ${n} files into the new folder layout?\n\nLabels and notes follow the files, the old paths are kept, and you can undo it afterwards. Google Drive is not touched. Close other programs that have these files open (photo viewers, Explorer previews).`))) return;
+  await call("start_refile");
+});
+$("#rf-undo").addEventListener("click", async () => {
+  if (!(await confirmBox("Put every file moved by the last re-file back where it was?"))) return;
+  await call("undo_refile");
+});
+
+// =====================================================================
 // HISTORY (provenance)
 // =====================================================================
 $("#hist-show").addEventListener("click", async () => {
@@ -1236,6 +1282,7 @@ $("#hist-show").addEventListener("click", async () => {
     if (x.action === "scan") return `${num(d.report?.seen)} files seen, ${num(d.report?.new_or_changed)} new/changed, ${num(d.report?.missing)} missing`;
     if (x.action === "compress") return `${num(d.replaced)} replaced, ${num(d.kept)} kept, ${bytes(d.bytes_before)} → ${bytes(d.bytes_after)} · ${esc(d.photos || "")}`;
     if (/trash|restore/.test(x.action)) return `${num(d.moved)} files, ${bytes(d.bytes)}`;
+    if (/^refile/.test(x.action)) return `${num(d.moved)} files moved${d.folders_removed ? `, ${num(d.folders_removed)} empty folders removed` : ""}${d.errors ? `, ${num(Array.isArray(d.errors) ? d.errors.length : d.errors)} problems` : ""}`;
     return esc(x.details || "");
   };
   $("#history").innerHTML = `<table class="table"><tr><th>When</th><th>What</th><th>Folder</th><th></th></tr>${h.map((x) => `<tr><td>${fmtDate(x.at)}</td><td>${esc(x.action)}</td><td class="small muted">${esc(x.root || "")}</td><td class="small">${describe(x)}</td></tr>`).join("") || `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`}</table>`;

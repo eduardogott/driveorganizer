@@ -34,6 +34,13 @@ keeps the untouched originals.
   screenshot, edited, downloaded) detected from the file name and camera data —
   correct it by hand if needed. Scanned prints are flagged so their EXIF date
   (the day of the scan) isn't taken for the photo's.
+* **Re-file folders** — once organised, one click moves everything into a
+  layout that makes sense without the app: `2008\2008-12 Natal 2008\` (events),
+  `2008\2008-07\` (other dated photos), `1985\` / `1980s\` (approximate dates),
+  `Unknown date\<old folder>\` (until dated) and `Other files\<old folder>\`
+  (documents, design work). Preview first; labels follow the files; each
+  file's old path (= its place on Google Drive) is kept and searchable with
+  `was:`; re-running only moves what changed; the last re-file can be undone.
 * **Approximate dates** — for old prints: `1985`, `1985-06` or `1980s`
   (shown as `~1985`, searchable with `is:approx`).
 * **Search** — `person:mom person:dad place:bahia year:2008..2012 -event:natal*`
@@ -87,6 +94,11 @@ First start: Windows SmartScreen may warn because the app is not signed —
      `origin:scanner`, `is:unreviewed`.
    * Wrong camera clock? Select those photos (e.g. `camera:"DSC-W1" year:2003`)
      → *Fix dates* → `+1y`, `-3h`, `+1y2d`.
+6. **Re-file** — *Organize → Re-file folders*. Before the first run, label
+   meaningful old folders (“Natal 2008”) as events in *By folder* — the
+   preview lists the ones that would otherwise only survive as the old path.
+   Afterwards, date the photos in `Unknown date` (Review → *Unknown date*)
+   and re-file again whenever you like.
 
 ## Building it yourself
 
@@ -117,6 +129,8 @@ organizer-cli search "person:joao year:2010"
 organizer-cli show 123            # everything known about file 123
 organizer-cli date 123 1980s      # partial dates: 1985, 1985-06, 1980s
 organizer-cli history             # scans, compressions, trash…
+organizer-cli refile-plan         # where re-filing would move files
+organizer-cli refile              # …do it   (undo-refile puts it back)
 ```
 
 The catalog lives in `%APPDATA%\com.driveorganizer.app` (`--data DIR` or
@@ -131,10 +145,10 @@ Python's `sqlite3`, DBeaver, etc.
 
 | Table / view | Contents |
 |---|---|
-| `files` | `path` (relative to this folder), `kind`, `size`, `sha256`, `blake3`; for compressed files `original_name`, `original_size`, `original_sha256`, `original_blake3` (the original kept on Drive) and `compression` (how); `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_precision` (exact/day/month/year/decade/unknown), `date_text` (`1985`, `1980s`…), `date_source`; `origin`, `origin_source` (detected/manual); `lat`, `lon`, `altitude`, `location_source` (camera/manual); `camera`, `make`, `model`, `lens`, `software`, `iso`, `exposure_s`, `f_number`, `focal_mm`; `width`, `height`, `duration`, `video_codec`, `fps`, `audio_codec`; `notes`; `added_at`, `reviewed_at`, `edited_at` |
+| `files` | `path` (relative to this folder), `original_path` (where it was in the Takeout = on Google Drive, once re-filed), `kind`, `size`, `sha256`, `blake3`; for compressed files `original_name`, `original_size`, `original_sha256`, `original_blake3` (the original kept on Drive) and `compression` (how); `taken_at` (`YYYY-MM-DD HH:MM:SS`, local camera time), `date_precision` (exact/day/month/year/decade/unknown), `date_text` (`1985`, `1980s`…), `date_source`; `origin`, `origin_source` (detected/manual); `lat`, `lon`, `altitude`, `location_source` (camera/manual); `camera`, `make`, `model`, `lens`, `software`, `iso`, `exposure_s`, `f_number`, `focal_mm`; `width`, `height`, `duration`, `video_codec`, `fps`, `audio_codec`; `notes`; `added_at`, `reviewed_at`, `edited_at` |
 | `labels` | `kind` (person/place/event), `name`, `full_name` (`Brasil/Bahia/Salvador`), `parent_id`, `birth_date`, `lat`, `lon`, `start_at`, `end_at`, `notes` |
 | `file_labels` | `file_id`, `label_id` |
-| `history` | `at`, `action` (scan/compress/trash/restore/empty-trash), `details` (JSON: counts, settings, app version) |
+| `history` | `at`, `action` (scan/compress/refile/trash/restore/empty-trash), `details` (JSON: counts, settings, app version) |
 | `photos` (view) | `files` plus `people`, `places`, `events` as text |
 | `people_in_photos` (view) | one row per person per file, with `age` |
 | `info` | format version, generation time, counts, last scan |
@@ -171,6 +185,7 @@ SELECT path FROM photos WHERE people LIKE '%João%' AND people LIKE '%Maria%';
 | `bbox:south,west,north,east` `is:pinned` `-has:gps` | inside a map rectangle / location set by you / no location |
 | `near:-12.97,-38.50,5` | within 5 km |
 | `path:"Fotos antigas"` `name:IMG_*` `datesrc:mtime` | folder, file name, date source |
+| `was:"Natal 2008"` | the folder a file was in before re-filing |
 | `sort:date` `sort:-size` `sort:random` | order (default newest first) |
 | `praia natal` | free words: path, notes, camera, label names |
 

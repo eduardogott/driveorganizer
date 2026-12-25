@@ -445,6 +445,39 @@ fn set_location(
     with_cat!(state, |c| c.set_location(&ids, lat.zip(lon)))
 }
 
+/// Where re-filing would move files. Only a summary and a sample of moves
+/// are sent (the full list can be tens of thousands of rows).
+#[tauri::command]
+fn refile_plan(state: State<AppState>) -> Res<serde_json::Value> {
+    let p = with_cat!(state, |c| c.refile_plan())?;
+    let last = with_cat!(state, |c| c.last_refile())?;
+    Ok(serde_json::json!({
+        "total": p.total, "moving": p.moves.len(), "unchanged": p.unchanged, "renamed": p.renamed,
+        "unknown_date": p.unknown_date, "without_event": p.without_event,
+        "folders": p.folders, "unlabelled_folders": p.unlabelled_folders,
+        "sample": p.moves.iter().take(300).collect::<Vec<_>>(),
+        "last": last,
+    }))
+}
+
+#[tauri::command]
+fn start_refile(app: AppHandle) -> Res<()> {
+    spawn_job(app, "refile", move |cat, cancel, progress| {
+        let r = cat.refile(cancel, progress)?;
+        cat.write_libraries()?;
+        Ok(r)
+    })
+}
+
+#[tauri::command]
+fn undo_refile(app: AppHandle) -> Res<()> {
+    spawn_job(app, "refile-undo", move |cat, cancel, progress| {
+        let r = cat.undo_refile(cancel, progress)?;
+        cat.write_libraries()?;
+        Ok(r)
+    })
+}
+
 #[tauri::command]
 fn recent_labels(state: State<AppState>, kind: String, limit: i64) -> Res<Vec<Label>> {
     let k = LabelKind::parse(&kind).ok_or_else(|| format!("unknown kind {kind}"))?;
@@ -538,6 +571,9 @@ pub fn run() {
             exact_dupes,
             similar_groups,
             recent_labels,
+            refile_plan,
+            start_refile,
+            undo_refile,
             history,
             trash,
             restore,

@@ -46,6 +46,7 @@ CREATE TABLE lib.files (
     size          INTEGER NOT NULL,
     sha256        TEXT,
     blake3        TEXT,
+    original_path   TEXT,               -- where it was in the Takeout (= on Google Drive), when re-filed
     original_name   TEXT,               -- set when compression changed the name (.png → .jpg)
     original_size   INTEGER,            -- set when compressed: the original still on Google Drive
     original_sha256 TEXT,
@@ -77,7 +78,7 @@ CREATE TABLE lib.file_labels (
     PRIMARY KEY (file_id, label_id)
 ) WITHOUT ROWID;
 
--- What was done, when: scans, compressions, trash, restores…
+-- What was done, when: scans, compressions, re-files, trash, restores…
 CREATE TABLE lib.history (id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, details TEXT);
 
 CREATE INDEX lib.file_labels_label ON file_labels(label_id);
@@ -212,12 +213,12 @@ impl Catalog {
         let replaced = "f.orig_size IS NOT NULL AND f.orig_size <> f.size";
         let n = tx.execute(
             &format!(
-                "INSERT INTO lib.files(id, path, kind, size, sha256, blake3, original_name, original_size, original_sha256, original_blake3,
+                "INSERT INTO lib.files(id, path, kind, size, sha256, blake3, original_path, original_name, original_size, original_sha256, original_blake3,
                                        compression, taken_at, date_precision, date_text, date_source, origin, origin_source,
                                        lat, lon, altitude, location_source, camera, make, model, lens, software,
                                        iso, exposure_s, f_number, focal_mm, width, height, duration, video_codec, fps, audio_codec,
                                        notes, added_at, reviewed_at, edited_at)
-                 SELECT f.id, f.rel_path, f.kind, f.size, f.sha256, f.hash,
+                 SELECT f.id, f.rel_path, f.kind, f.size, f.sha256, f.hash, f.orig_path,
                         CASE WHEN f.orig_name <> f.file_name THEN f.orig_name END,
                         CASE WHEN {replaced} THEN f.orig_size END,
                         CASE WHEN {replaced} THEN f.orig_sha256 END,

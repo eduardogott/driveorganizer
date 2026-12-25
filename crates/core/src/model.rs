@@ -52,6 +52,8 @@ pub struct FileDetail {
     pub sha256: Option<String>,
     /// SHA-256 of the original before compression (the copy on Google Drive).
     pub orig_sha256: Option<String>,
+    /// Where the file was before the first re-file (its place on Google Drive).
+    pub orig_path: Option<String>,
     pub origin: Option<String>,
     pub origin_src: Option<String>,
     pub make: Option<String>,

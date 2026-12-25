@@ -432,8 +432,10 @@ fn write_file(
             dir=excluded.dir, file_name=excluded.file_name, ext=excluded.ext, kind=excluded.kind, size=excluded.size,
             mtime=excluded.mtime, hash=excluded.hash, phash=excluded.phash, width=excluded.width, height=excluded.height,
             duration=excluded.duration,
-            taken_at=CASE WHEN files.taken_src='manual' THEN files.taken_at ELSE excluded.taken_at END,
-            taken_src=CASE WHEN files.taken_src='manual' THEN files.taken_src ELSE excluded.taken_src END,
+            taken_at=CASE WHEN files.taken_src='manual' OR (files.taken_src='sidecar' AND excluded.taken_src IN ('filename','mtime'))
+                          THEN files.taken_at ELSE excluded.taken_at END,
+            taken_src=CASE WHEN files.taken_src='manual' OR (files.taken_src='sidecar' AND excluded.taken_src IN ('filename','mtime'))
+                          THEN files.taken_src ELSE excluded.taken_src END,
             lat=CASE WHEN files.gps_src='manual' THEN files.lat ELSE COALESCE(excluded.lat, files.lat) END,
             lon=CASE WHEN files.gps_src='manual' THEN files.lon ELSE COALESCE(excluded.lon, files.lon) END, camera=excluded.camera,
             orientation=excluded.orientation, thumb=COALESCE(excluded.thumb, files.thumb), error=excluded.error,

@@ -70,6 +70,9 @@ USAGE: organizer-cli [--data DIR] <command> [args]
   show <id>                   everything known about one file (JSON)
   date <id> <date>            set a date, possibly partial: 1985, 1985-06, 1985-06-12, 1980s
   history                     what was done, when (scans, compressions, trash…)
+  refile-plan                 show where re-filing would move files (changes nothing)
+  refile                      move files into Year/Month (Event) folders, Other files/…
+  undo-refile                 put back everything the last re-file moved
 
 Data dir defaults to the app's (override with --data or ORGANIZER_DATA).";
 
@@ -331,6 +334,36 @@ fn main() -> Result<()> {
                     h.details.unwrap_or_default()
                 );
             }
+        }
+        "refile-plan" => {
+            let p = cat.refile_plan()?;
+            println!(
+                "{} files: {} to move ({} renamed), {} already in place · {} without a date, {} dated without an event",
+                p.total, p.moves.len(), p.renamed, p.unchanged, p.unknown_date, p.without_event
+            );
+            if !p.unlabelled_folders.is_empty() {
+                println!("folders whose name will only be kept as the old path (no event yet):");
+                for (d, n) in &p.unlabelled_folders {
+                    println!("  {n:>6}  {d}");
+                }
+                println!("destination folders:");
+            }
+            for (d, n) in &p.folders {
+                println!("  {n:>6}  {d}/");
+            }
+            for m in p.moves.iter().take(40) {
+                println!("  {}  →  {}", m.from, m.to);
+            }
+        }
+        "refile" => {
+            let r = cat.refile(&cancel, &progress)?;
+            println!("{r:#?}");
+            cat.write_libraries()?;
+        }
+        "undo-refile" => {
+            let r = cat.undo_refile(&cancel, &progress)?;
+            println!("{r:#?}");
+            cat.write_libraries()?;
         }
         "help" | "--help" | "-h" => println!("{HELP}"),
         other => bail!("unknown command {other}\n\n{HELP}"),

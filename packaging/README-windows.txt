@@ -24,7 +24,9 @@ Workflow
                        in .organizer-originals until you delete them
   4. Organize        - folders, events, places, people
   5. Review          - one photo at a time: people, place, event, date, notes
-  6. Library         - search, e.g.  person:mom year:2005..2008 origin:scanner
+  6. Re-file         - Organize > Re-file folders: Year\Month (Event) folders,
+                       Unknown date\..., Other files\... (preview first; undoable)
+  7. Library         - search, e.g.  person:mom year:2005..2008 origin:scanner
                        (press ? in the app for the full search help)
 
 organizer-cli.exe does the same from a terminal (run it without arguments

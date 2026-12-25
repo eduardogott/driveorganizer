@@ -20,6 +20,7 @@ pub mod meta;
 pub mod model;
 pub mod phash;
 pub mod query;
+pub mod refile;
 pub mod scan;
 pub mod search;
 pub mod thumbs;

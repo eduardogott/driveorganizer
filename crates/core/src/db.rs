@@ -5,7 +5,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS roots (
@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS files (
     fps         REAL,
     acodec      TEXT,
     orig_name   TEXT,        -- file name before compression renamed it
+    orig_path   TEXT,        -- path before the first re-file (= where it is on Google Drive)
     compress_params TEXT,    -- how it was compressed, e.g. "JPEG quality 82, max 3840 px, …"
     first_scan  INTEGER,     -- history.id of the scan that first saw it
     reviewed_at INTEGER,     -- marked done in Review
@@ -107,6 +108,16 @@ CREATE TABLE IF NOT EXISTS history (
     root_id  INTEGER,
     details  TEXT
 );
+
+-- Every file moved by a re-file, so the last one can be undone.
+CREATE TABLE IF NOT EXISTS refile_moves (
+    history_id INTEGER NOT NULL,
+    file_id    INTEGER,          -- NULL for Google Takeout .json files moved along
+    root_id    INTEGER NOT NULL,
+    from_path  TEXT NOT NULL,
+    to_path    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS refile_moves_hist ON refile_moves(history_id);
 
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -305,6 +316,13 @@ impl Catalog {
                 // v4: locations set by hand on the map
                 conn.execute_batch("ALTER TABLE files ADD COLUMN gps_src TEXT;")?;
             }
+            if version < 6 && version >= 5 {
+                conn.execute_batch(
+                    "ALTER TABLE files ADD COLUMN orig_path TEXT;
+                     CREATE TABLE IF NOT EXISTS refile_moves (history_id INTEGER NOT NULL, file_id INTEGER, root_id INTEGER NOT NULL, from_path TEXT NOT NULL, to_path TEXT NOT NULL);
+                     CREATE INDEX IF NOT EXISTS refile_moves_hist ON refile_moves(history_id);",
+                )?;
+            }
             if version < 5 {
                 // v5: tags, ratings and favourites removed (the archive keeps
                 // facts only); automatic facts, provenance and review state added.
@@ -314,6 +332,9 @@ impl Catalog {
                      ALTER TABLE files DROP COLUMN favorite;
                      ALTER TABLE files ADD COLUMN sha256 TEXT;
                      ALTER TABLE files ADD COLUMN orig_sha256 TEXT;
+                     ALTER TABLE files ADD COLUMN orig_path TEXT;
+                     CREATE TABLE IF NOT EXISTS refile_moves (history_id INTEGER NOT NULL, file_id INTEGER, root_id INTEGER NOT NULL, from_path TEXT NOT NULL, to_path TEXT NOT NULL);
+                     CREATE INDEX IF NOT EXISTS refile_moves_hist ON refile_moves(history_id);
                      ALTER TABLE files ADD COLUMN origin TEXT;
                      ALTER TABLE files ADD COLUMN origin_src TEXT;
                      ALTER TABLE files ADD COLUMN date_prec TEXT;
@@ -461,7 +482,7 @@ impl Catalog {
 
     pub fn file(&self, id: i64) -> Result<FileDetail> {
         let sql = format!(
-            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error, f.gps_src, f.sha256, f.origin, f.origin_src, f.make, f.model, f.lens, f.software, f.iso, f.exposure, f.fnumber, f.focal, f.alt, f.vcodec, f.fps, f.acodec, f.orig_name, f.compress_params, (SELECT at FROM history WHERE id=f.first_scan), f.reviewed_at, f.edited_at, f.orig_sha256
+            "SELECT {}, f.ext, f.mtime, f.hash, f.phash, f.taken_src, f.lat, f.lon, f.camera, f.orientation, f.notes, f.orig_size, f.compressed_at, f.error, f.gps_src, f.sha256, f.origin, f.origin_src, f.make, f.model, f.lens, f.software, f.iso, f.exposure, f.fnumber, f.focal, f.alt, f.vcodec, f.fps, f.acodec, f.orig_name, f.compress_params, (SELECT at FROM history WHERE id=f.first_scan), f.reviewed_at, f.edited_at, f.orig_sha256, f.orig_path
              FROM files f JOIN roots r ON r.id=f.root_id WHERE f.id=?1",
             Self::SUMMARY_COLS
         );
@@ -503,6 +524,7 @@ impl Catalog {
                 reviewed_at: r.get(46)?,
                 edited_at: r.get(47)?,
                 orig_sha256: r.get(48)?,
+                orig_path: r.get(49)?,
                 labels: vec![],
                 duplicates: vec![],
             })

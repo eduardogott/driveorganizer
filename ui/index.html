@@ -159,6 +159,7 @@
         <button data-tab="events">Suggested events</button>
         <button data-tab="places">Suggested places</button>
         <button data-tab="labels">People, places &amp; events</button>
+        <button data-tab="refile">Re-file folders</button>
       </div>
       <div id="org-folders" class="tab active">
         <p class="muted">Old backups are often already grouped in folders like “Natal 2008” or “Viagem Bahia”. Label a whole folder in one go.</p>
@@ -194,6 +195,15 @@
           <input id="lab-filter" placeholder="Filter…" />
         </div>
         <table id="labels-table" class="table"></table>
+      </div>
+      <div id="org-refile" class="tab">
+        <p class="muted">Moves every file into one folder layout built from what you organised, so the folders make sense without this app too:
+          <code>2008\2008-12 Natal 2008\</code> for events, <code>2008\2008-07\</code> for other dated photos, <code>1985\</code> or <code>1980s\</code> for approximate dates,
+          <code>Unknown date\&lt;old folder&gt;\</code> until a photo gets a date, and <code>Other files\&lt;old folder&gt;\</code> for documents and design work.
+          Labels, notes and locations follow the files. Each file's old path is kept (it is where the file is on Google Drive) and searchable with <code>was:"Natal 2008"</code>.
+          Run it again any time — only what changed moves. The last re-file can be undone.</p>
+        <div class="row"><button id="rf-plan">Preview</button><button id="rf-go" class="primary" disabled>Re-file now</button><button id="rf-undo" class="ghost hidden"></button></div>
+        <div id="rf-out"></div>
       </div>
     </section>
 
@@ -253,6 +263,7 @@
       <tr><td><code>near:-12.97,-38.50,5</code> <code>bbox:s,w,n,e</code></td><td>within 5 km of a point / inside a map rectangle (the Map's “Show visible in Library” writes this for you)</td></tr>
       <tr><td><code>is:pinned</code> <code>-has:gps</code></td><td>location set by you on the map / no location yet</td></tr>
       <tr><td><code>size:>20mb</code> <code>width:>3000</code></td><td>comparisons</td></tr>
+      <tr><td><code>was:"Natal 2008"</code></td><td>the folder a file was in before re-filing</td></tr>
       <tr><td><code>path:"Fotos antigas"</code> <code>name:IMG_*</code> <code>datesrc:mtime</code></td><td>folder / file name / where the date came from</td></tr>
       <tr><td><code>sort:date</code> <code>sort:-size</code> <code>sort:random</code></td><td>ordering (default: newest first)</td></tr>
       <tr><td><code>praia natal</code></td><td>free words match path, notes, camera and any label (accents ignored)</td></tr>
